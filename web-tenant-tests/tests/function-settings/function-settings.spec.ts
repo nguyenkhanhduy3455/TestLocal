@@ -20,10 +20,11 @@ import { expect, releaseSharedPage, test } from '../_shared/session'
  *
  * Cần TEST_DB=1 (đọc DB). Không đụng /v1/print.
  */
-const NAMESPACES = ['pat', 'yoyaku', 'acc', 'inp-legacy', 'rcp', 'cct'] as const
+const NAMESPACES = ['pat', 'yoyaku', 'acc', 'inp-legacy', 'rcp', 'cct', 'inp'] as const
 type Ns = (typeof NAMESPACES)[number]
 type Row = Record<string, unknown>
 
+const RX_LABEL = '処方画面（電子処方箋対応版）を利用して入力する'
 const FAX_MARKER = 'E2E-FAX-0000'
 /** 月次診療年月変更日 tạm dùng trong vòng ghi (0-99). */
 const UPD_DAY_MARKER = '17'
@@ -85,7 +86,7 @@ test.describe('機能設定', () => {
         const now = dirty ? await readConfig().catch(() => null) : null
         if (now) {
             for (const ns of NAMESPACES) {
-                if (JSON.stringify(now[ns]) === JSON.stringify(original[ns])) continue
+                if (original[ns] === undefined || JSON.stringify(now[ns]) === JSON.stringify(original[ns])) continue
                 await withDb((c) =>
                     c.query(`UPDATE tenant_config SET value = $2 WHERE namespace = $1`, [ns, original[ns]]),
                 )
@@ -116,6 +117,7 @@ test.describe('機能設定', () => {
         await tab('診療入力').click()
         expect(await checked('面を入力する')).toBe(original['inp-legacy'].menuInputFlg === 1)
         expect(await checked('病検の検索期間6ヶ月')).toBe(original['inp-legacy'].byokenMode === 1)
+        expect(await checked(RX_LABEL), '処方画面 = inp.rxScreenUse').toBe(original.inp?.rxScreenUse === true)
 
         await tab('診療チェック').click()
         expect(await checked('ガイド表示時チェックをスキップする')).toBe(original['inp-legacy'].guideChkFlg === 1)
@@ -142,6 +144,7 @@ test.describe('機能設定', () => {
 
         await tab('診療入力').click()
         await check('病検の検索期間6ヶ月').click()
+        await check(RX_LABEL).click()
         await tab('窓口精算２').click()
         await page.getByRole('textbox', { name: 'FAX番号' }).fill(FAX_MARKER)
         await tab('レセプト').click()
@@ -155,6 +158,7 @@ test.describe('機能設定', () => {
 
         const after = await readConfig()
         expect(after['inp-legacy'].byokenMode).toBe(original['inp-legacy'].byokenMode === 1 ? 0 : 1)
+        expect(after.inp.rxScreenUse, 'inp.rxScreenUse đảo giá trị').toBe(original.inp?.rxScreenUse !== true)
         expect(after.acc.prtTel2).toBe(FAX_MARKER)
         expect(after.acc.receType, '領収書タイプ: chữ số hàng chục (trạng thái nút in) phải được giữ').toBe(
             original.acc.receType,
@@ -188,6 +192,7 @@ test.describe('機能設定', () => {
 
         await tab('診療入力').click()
         await check('病検の検索期間6ヶ月').click()
+        await check(RX_LABEL).click()
         await tab('窓口精算２').click()
         await page.getByRole('textbox', { name: 'FAX番号' }).fill(String(original.acc.prtTel2 ?? ''))
         await tab('レセプト').click()
@@ -205,6 +210,7 @@ test.describe('機能設定', () => {
 
         const after = await readConfig()
         expect(after['inp-legacy'].byokenMode).toBe(original['inp-legacy'].byokenMode)
+        expect(after.inp.rxScreenUse === true).toBe(original.inp?.rxScreenUse === true)
         expect(after.acc.prtTel2 ?? null).toBe(original.acc.prtTel2 ?? null)
         expect(after.rcp.medymUpdDt).toBe(original.rcp.medymUpdDt)
         // Lề lưu theo mm (làm tròn) nên twip gốc có thể lệch ≤ 28 twip: so ở mức mm như màn hình hiển thị.
