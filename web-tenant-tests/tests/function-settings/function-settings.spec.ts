@@ -12,7 +12,7 @@ import { expect, releaseSharedPage, test } from '../_shared/session'
  * tới ~1h: xoá key `tenant:*:cache:config:*` hoặc restart API).
  *
  * Điều spec chốt (parity WinForm `frm506008.setConfigData`):
- *   - F9 ghi cả 4 namespace rồi QUAY LẠI 初期設定;
+ *   - F9 ghi cả 4 namespace, hiện toast thành công và Ở LẠI màn hình (đây là màn hình cài đặt, không phải dialog);
  *   - 領収書タイプ giữ chữ số hàng chục (trạng thái nút in biên lai) sau khi lưu;
  *   - yoyaku.timeVal vẫn = 2 (hằng số WinForm, đo bằng FlaUI);
  *   - 消費税率 là ô disabled;
@@ -139,7 +139,7 @@ test.describe('機能設定', () => {
         await expect(page.getByRole('textbox', { name: '消費税率 (百分率)' }), '標準税率 là ô disabled').toBeDisabled()
     })
 
-    test('TC-save — F9 ghi acc + inp-legacy, quay lại 初期設定, giữ hằng số WinForm', async () => {
+    test('TC-save — F9 ghi acc + inp-legacy, ở lại màn hình, giữ hằng số WinForm', async () => {
         await openScreen()
 
         await tab('診療入力').click()
@@ -153,8 +153,11 @@ test.describe('機能設定', () => {
         await page.getByRole('textbox', { name: '上' }).first().fill(String(MARGIN_MARKER_MM))
 
         dirty = true
+        // Toast của lần lưu trước có thể còn hiện: chờ nó tắt thì toast kế tiếp mới chứng minh lần lưu này đã xong.
+        await expect(page.getByText('機能設定を登録しました。')).toBeHidden({ timeout: 30_000 })
         await page.locator('[data-fkey="F9"]').click()
-        await expect(page, 'F9 xong phải quay lại 初期設定').toHaveURL(/\/settings\/general/, { timeout: 30_000 })
+        await expect(page.getByText('機能設定を登録しました。'), 'F9 xong hiện toast thành công').toBeVisible({ timeout: 30_000 })
+        await expect(page, 'F9 ở lại màn hình, không quay về 初期設定').toHaveURL(/\/settings\/function/)
 
         const after = await readConfig()
         expect(after['inp-legacy'].byokenMode).toBe(original['inp-legacy'].byokenMode === 1 ? 0 : 1)
@@ -205,8 +208,11 @@ test.describe('機能設定', () => {
             .first()
             .fill(original.cct.cltAformMt === -1 ? '' : String(Math.round(Number(original.cct.cltAformMt) / TWIPS_PER_MM)))
 
+        // Toast của lần lưu trước có thể còn hiện: chờ nó tắt thì toast kế tiếp mới chứng minh lần lưu này đã xong.
+        await expect(page.getByText('機能設定を登録しました。')).toBeHidden({ timeout: 30_000 })
         await page.locator('[data-fkey="F9"]').click()
-        await expect(page).toHaveURL(/\/settings\/general/, { timeout: 30_000 })
+        await expect(page.getByText('機能設定を登録しました。'), 'F9 xong hiện toast thành công').toBeVisible({ timeout: 30_000 })
+        await expect(page, 'F9 ở lại màn hình, không quay về 初期設定').toHaveURL(/\/settings\/function/)
 
         const after = await readConfig()
         expect(after['inp-legacy'].byokenMode).toBe(original['inp-legacy'].byokenMode)
