@@ -129,12 +129,20 @@ export async function readSecret(scope: Locator | Page): Promise<string> {
     return text.replace(/\s/g, '')
 }
 
-/** Ô mã là 6 ô 1 chữ số: gõ vào ô đầu, app tự nhảy sang ô sau. */
+/**
+ * Ô mã là 6 ô 1 chữ số. Điền cả 6 số vào ô đầu như autofill (app rải ra đủ 6 ô); gõ từng phím
+ * thì phím đến trước khi focus kịp nhảy ô. Ô còn số của mã sai thì Backspace xoá hết trước: app
+ * bỏ chữ số cũ của ô khỏi chuỗi dán vào (`value.replace(digit, '')`), mã chứa chữ số đó sẽ lệch.
+ */
 export async function fillCode(scope: Locator | Page, code: string): Promise<void> {
     const cells = scope.getByRole('group', { name: T.codeLabel }).getByRole('textbox')
     await expect(cells).toHaveCount(6)
-    await cells.first().click()
-    await cells.first().page().keyboard.type(code)
+    if (await cells.last().inputValue()) {
+        await cells.last().focus()
+        for (let i = 0; i < 6; i++) await cells.last().page().keyboard.press('Backspace')
+        for (let i = 0; i < 6; i++) await expect(cells.nth(i)).toHaveValue('')
+    }
+    await cells.first().fill(code)
     for (let i = 0; i < 6; i++) await expect(cells.nth(i)).toHaveValue(code.charAt(i))
 }
 

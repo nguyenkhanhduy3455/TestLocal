@@ -17,7 +17,7 @@ const REDIS_PASS = process.env.TEST_REDIS_PASSWORD ?? 'ochacom_redis_pass'
 export const S = {
     trigger: 'ユーザー切替',
     title: 'ユーザーを切り替え',
-    empty: 'このパソコンに保存されたアカウントはありません。',
+    empty: 'このパソコンでログインしたアカウントはありません。',
     loginAnother: '別のアカウントでログイン',
     remove: 'リストから削除',
     back: '戻る',
