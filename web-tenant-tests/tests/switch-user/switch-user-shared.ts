@@ -11,7 +11,7 @@ import { ADMIN_USER } from '../_shared/test-data'
 
 import { openLogin, submitPassword } from '../totp/totp-helpers'
 
-const REDIS_CONTAINER = process.env.TEST_REDIS_CONTAINER ?? 'ochacom_redis'
+const REDIS_CONTAINER = process.env.TEST_REDIS_CONTAINER ?? 'ochacom_cache'
 const REDIS_PASS = process.env.TEST_REDIS_PASSWORD ?? 'ochacom_redis_pass'
 
 export const S = {

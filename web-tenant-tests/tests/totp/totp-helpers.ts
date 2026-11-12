@@ -10,7 +10,7 @@ import { expect, type Locator, type Page } from '@playwright/test'
 import { captureFixedUi } from '../_shared/capture'
 import { ADMIN_USER, JA } from '../_shared/test-data'
 
-const REDIS_CONTAINER = process.env.TEST_REDIS_CONTAINER ?? 'ochacom_redis'
+const REDIS_CONTAINER = process.env.TEST_REDIS_CONTAINER ?? 'ochacom_cache'
 const REDIS_PASS = process.env.TEST_REDIS_PASSWORD ?? 'ochacom_redis_pass'
 
 export const T = {

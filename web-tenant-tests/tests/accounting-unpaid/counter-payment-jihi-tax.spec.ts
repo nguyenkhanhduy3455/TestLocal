@@ -27,7 +27,7 @@ import { makeStep, skipWithReason } from '../_shared/step'
 const PAT_NO = SEED_PAT_NO_BASE + 37
 const TRT_DT = trtDt('2026-08-03')
 const SCREEN_LOAD_TIMEOUT = 60_000
-const REDIS_CONTAINER = process.env.TEST_REDIS_CONTAINER ?? 'ochacom_redis'
+const REDIS_CONTAINER = process.env.TEST_REDIS_CONTAINER ?? 'ochacom_cache'
 const REDIS_PASS = process.env.TEST_REDIS_PASSWORD ?? 'ochacom_redis_pass'
 
 skipWithReason(!dbEnabled, 'Cần TEST_DB=1: spec tự seed bệnh nhân 精算 + UNPAID riêng')
