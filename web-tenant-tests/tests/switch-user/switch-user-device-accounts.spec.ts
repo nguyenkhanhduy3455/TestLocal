@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 
 import { captureFixedUi } from '../_shared/capture'
 import { dbEnabled, withDb } from '../_shared/db'
@@ -7,187 +7,306 @@ import { ADMIN_USER } from '../_shared/test-data'
 
 import { openLogin, submitPassword } from '../totp/totp-helpers'
 
+import {
+    S,
+    accountRow,
+    clearLoginRateLimit,
+    closeSwitchDialog,
+    deleteDevices,
+    deleteUsers,
+    deviceUserEmails,
+    expectSignedInAs,
+    listedEmails,
+    loginAs,
+    openSwitchDialog,
+    pickAndFillPassword,
+    readDeviceId,
+    seedUsers,
+    switchDialog,
+    waitForRecord,
+    type SeedUser,
+} from './switch-user-shared'
+
 /**
- * ユーザー切替 (chuyển user trên máy dùng chung) — danh sách theo từng máy lưu ở bảng
- * tenant `device_user` (nhánh feat/switch-user-device-accounts), KHÔNG còn localStorage.
+ * ユーザー切替 — danh sách theo máy (bảng tenant `device_user`, nhánh
+ * feat/switch-user-device-accounts). Spec TOTP kết hợp nằm ở switch-user-totp.spec.ts.
  *
- * FACT bám source (apps/web-tenant/src/features/auth):
- *  - Sau login/switch thành công FE gọi ensureDeviceId() (chưa có thì enroll workstation mới)
- *    rồi POST /api/tenant/auth/device-accounts kèm header X-Ochacom-Device-Id.
- *  - Dialog 「ユーザーを切り替え」 GET danh sách (bỏ chính mình, mỗi user 1 dòng); nút X
- *    「リストから削除」 = DELETE; bấm 1 user ⇒ tải lại, user không còn ⇒ toast
- *    「このユーザーは存在しないため、一覧から削除しました。」 và dòng biến mất.
+ * FACT bám source (apps/web-tenant/src/features/auth + BE DeviceAccountQueries):
+ *  - Sau login/switch FE gọi ensureDeviceId() (chưa có ⇒ enroll workstation) rồi POST
+ *    /api/tenant/auth/device-accounts (header X-Ochacom-Device-Id). 1 dòng / (máy, user).
+ *  - GET danh sách: bỏ chính mình; chỉ user còn đăng nhập được (không is_disabled, có email,
+ *    có password_hash); last_login_at trong 30 ngày; tối đa 8; mới nhất trước.
+ *  - Nút X = DELETE; bấm 1 user ⇒ tải lại, user không còn ⇒ toast + dòng biến mất.
+ *  - Xoá user / xoá workstation ⇒ FK cascade xoá dòng device_user.
  *
- * Dữ liệu: spec seed 3 user riêng (dùng lại password_hash của ADMIN_USER). Context trình
- * duyệt mới ⇒ máy chưa có device-id ⇒ app tự enroll 1 workstation; afterAll xoá workstation đó
- * (cascade device_user) cùng các bảng archive *_deleted, và xoá 3 user.
- *
- * Ngân sách login (policy Login = 10/phút/IP): 6 lượt (login ×5, switch ×1).
+ * Dữ liệu: seed user riêng 9931–9944 (mật khẩu = ADMIN_USER). Mỗi context mới ⇒ 1 workstation
+ * mới; afterAll xoá mọi workstation spec tạo ra + user seed + các bảng archive *_deleted.
+ * Ngân sách login: mỗi test xoá bộ đếm rate-limit trước (clearLoginRateLimit).
  */
 
 test.describe.configure({ mode: 'serial' })
 
-const USER_A = { userNo: 9911, email: 'e2e-switch-a@example.test', name: 'E2E 切替 A' }
-const USER_B = { userNo: 9912, email: 'e2e-switch-b@example.test', name: 'E2E 切替 B' }
-const USER_C = { userNo: 9913, email: 'e2e-switch-c@example.test', name: 'E2E 切替 C' }
-const SEEDED = [USER_A, USER_B, USER_C]
+const user = (n: number, label: string): SeedUser => ({
+    userNo: 9930 + n,
+    email: `e2e-switch-${label}@example.test`,
+    name: `E2E 切替 ${label.toUpperCase()}`,
+})
+const A = user(1, 'a')
+const B = user(2, 'b')
+const C = user(3, 'c')
+const D = user(4, 'd')
+/** 9 user chỉ dùng cho case "tối đa 8": ghi thẳng device_user, không login. */
+const BULK = Array.from({ length: 9 }, (_, i) => user(5 + i, `bulk${i + 1}`))
+const SEEDED = [A, B, C, D, ...BULK]
 
-const DEVICE_ID_KEY = 'ochacom.device-id'
-const ACCOUNT_GONE = 'このユーザーは存在しないため、一覧から削除しました。'
-
-async function deleteSeededUsers(): Promise<void> {
-    await withDb(async (c) => {
-        const emails = SEEDED.map((u) => u.email)
-        const nos = SEEDED.map((u) => u.userNo)
-        const { rows } = await c.query<{ id: string }>(
-            `SELECT id FROM app_user WHERE email = ANY($1) OR user_no = ANY($2)
-             UNION SELECT id FROM app_user_deleted WHERE email = ANY($1) OR user_no = ANY($2)`,
-            [emails, nos],
-        )
-        const ids = rows.map((r) => r.id)
-        await c.query('DELETE FROM app_user WHERE id = ANY($1)', [ids])
-        await c.query('DELETE FROM app_user_role_deleted WHERE user_id = ANY($1)', [ids])
-        await c.query('DELETE FROM user_config_deleted WHERE user_id = ANY($1)', [ids])
-        await c.query('DELETE FROM device_user_deleted WHERE user_id = ANY($1)', [ids])
-        await c.query('DELETE FROM app_user_deleted WHERE id = ANY($1)', [ids])
-    })
-}
-
-async function deleteDevice(deviceId: string): Promise<void> {
-    await withDb(async (c) => {
-        await c.query('DELETE FROM device WHERE id = $1', [deviceId])
-        await c.query('DELETE FROM device_user_deleted WHERE device_id = $1', [deviceId])
-        await c.query('DELETE FROM device_config_deleted WHERE device_id = $1', [deviceId])
-        await c.query('DELETE FROM device_deleted WHERE id = $1', [deviceId])
-    })
-}
-
-async function deviceUserCount(deviceId: string): Promise<number> {
-    const { rows } = await withDb((c) =>
-        c.query<{ n: string }>('SELECT count(*) AS n FROM device_user WHERE device_id = $1', [deviceId]),
-    )
-    return Number(rows[0]!.n)
-}
-
-/** Waits for the fire-and-forget POST that records the signed-in user on this workstation. */
-function waitForRecord(page: Page) {
-    return page.waitForResponse(
-        (r) => r.url().endsWith('/api/tenant/auth/device-accounts') && r.request().method() === 'POST',
-    )
+async function setUser(email: string, set: string, params: unknown[] = []): Promise<void> {
+    await withDb((c) => c.query(`UPDATE app_user SET ${set} WHERE email = $1`, [email, ...params]))
 }
 
 test.describe('ユーザー切替: danh sách theo máy (device_user)', () => {
     let context: BrowserContext
     let page: Page
     let deviceId = ''
-
-    /** Login as `email` with only the session cookie dropped — the workstation id stays. */
-    async function loginAs(email: string): Promise<void> {
-        await context.clearCookies({ name: 'rt' })
-        await openLogin(page)
-        const recorded = waitForRecord(page)
-        await submitPassword(page, email)
-        expect((await recorded).status()).toBe(204)
-        await expect(page).not.toHaveURL(/\/login/)
-    }
-
-    // The Dialog primitive carries no accessible name, so the dialog is found by its heading.
-    const switchDialog = () =>
-        page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'ユーザーを切り替え' }) })
-
-    async function openSwitchDialog(): Promise<Locator> {
-        await page.getByRole('button', { name: 'ユーザー切替' }).click()
-        const dialog = switchDialog()
-        await expect(dialog).toBeVisible()
-        // The list is refetched on open; the spinner hides the rows until it lands.
-        await expect(dialog.getByRole('button', { name: '別のアカウントでログイン' })).toBeVisible()
-        return dialog
-    }
-
-    const row = (dialog: Locator, user: { email: string }) =>
-        dialog.getByRole('listitem').filter({ hasText: user.email })
+    const devices: string[] = []
+    let passwordHash = ''
 
     test.beforeAll(async ({ browser }) => {
         skipWithReason(!dbEnabled, 'cần DB (TEST_DB=1) để seed user riêng cho ユーザー切替')
-        await deleteSeededUsers()
-        await withDb(async (c) => {
-            const admin = await c.query<{ password_hash: string }>(
-                'SELECT password_hash FROM app_user WHERE email = $1',
-                [ADMIN_USER.email],
-            )
-            const role = await c.query<{ id: string }>(`SELECT id FROM app_role WHERE code = 'admin'`)
-            for (const u of SEEDED) {
-                const ins = await c.query<{ id: string }>(
-                    `INSERT INTO app_user (user_no, email, display_name, password_hash)
-                     VALUES ($1, $2, $3, $4) RETURNING id`,
-                    [u.userNo, u.email, u.name, admin.rows[0]!.password_hash],
-                )
-                await c.query(
-                    'INSERT INTO app_user_role (user_id, role_id, created_at) VALUES ($1, $2, now())',
-                    [ins.rows[0]!.id, role.rows[0]!.id],
-                )
-            }
-        })
+        await deleteUsers(SEEDED)
+        await seedUsers(SEEDED)
+        const { rows } = await withDb((c) =>
+            c.query<{ password_hash: string }>('SELECT password_hash FROM app_user WHERE email = $1', [
+                ADMIN_USER.email,
+            ]),
+        )
+        passwordHash = rows[0]!.password_hash
         context = await browser.newContext({ ignoreHTTPSErrors: true })
         page = await context.newPage()
     })
 
+    test.beforeEach(() => clearLoginRateLimit())
+
     test.afterAll(async () => {
+        // Whatever workstation the browser ended on, even if a test failed before noting it.
+        if (page) devices.push(await readDeviceId(page).catch(() => ''))
         await context?.close()
         if (!dbEnabled) return
-        if (deviceId) await deleteDevice(deviceId)
-        await deleteSeededUsers()
+        await deleteDevices(devices.filter(Boolean))
+        await deleteUsers(SEEDED)
     })
 
-    test('login nhiều lần trên cùng máy → mỗi user chỉ 1 dòng, không có chính mình', async () => {
-        // A and B sign in twice each: the list must still name each of them once.
-        for (const user of [USER_A, USER_B, USER_C, USER_A, USER_B]) await loginAs(user.email)
-
-        deviceId = (await page.evaluate((k) => localStorage.getItem(k), DEVICE_ID_KEY)) ?? ''
+    test('máy mới: login lần đầu → enroll workstation, danh sách trống', async () => {
+        await loginAs(context, page, A.email)
+        deviceId = await readDeviceId(page)
         expect(deviceId, 'login phải enroll workstation cho trình duyệt mới').toMatch(/^[0-9a-f-]{36}$/)
-        expect(await deviceUserCount(deviceId), '1 dòng cho mỗi (máy, user)').toBe(3)
+        devices.push(deviceId)
+        expect(await deviceUserEmails(deviceId)).toEqual([A.email])
 
-        const dialog = await openSwitchDialog()
-        await expect(row(dialog, USER_A)).toHaveCount(1)
-        await expect(row(dialog, USER_C)).toHaveCount(1)
-        await expect(row(dialog, USER_B), 'không liệt kê chính user đang đăng nhập').toHaveCount(0)
-        await expect(dialog.getByRole('listitem')).toHaveCount(2)
+        const dialog = await openSwitchDialog(page)
+        await expect(dialog.getByText(S.empty)).toBeVisible()
+        await expect(dialog.getByRole('listitem')).toHaveCount(0)
+        await captureFixedUi(dialog, 'switch-user-empty')
+        await closeSwitchDialog(page)
+    })
+
+    test('login nhiều lần → mỗi user 1 dòng, không có chính mình, mới nhất trước', async () => {
+        for (const u of [B, C, D, B]) await loginAs(context, page, u.email)
+
+        expect(await deviceUserEmails(deviceId), '1 dòng cho mỗi (máy, user)').toEqual(
+            [A, B, C, D].map((u) => u.email).sort(),
+        )
+        const dialog = await openSwitchDialog(page)
+        expect(await listedEmails(dialog), 'B đang đăng nhập bị loại; D → C → A').toEqual([
+            D.email,
+            C.email,
+            A.email,
+        ])
         await captureFixedUi(dialog, 'switch-user-device-list')
     })
 
-    test('chuyển sang A qua dialog → danh sách giờ là B, C', async () => {
-        const dialog = switchDialog()
-        await row(dialog, USER_A).getByRole('button').first().click()
-        await dialog.getByRole('textbox', { name: 'パスワード' }).fill(ADMIN_USER.password)
+    test('sai mật khẩu → báo lỗi, vẫn là B; 戻る về danh sách; đúng mật khẩu → chuyển sang A', async () => {
+        const dialog = switchDialog(page)
+        await pickAndFillPassword(dialog, A, 'wrong-password-123')
+        await dialog.getByRole('button', { name: S.submit }).click()
+        await expect(dialog.getByRole('alert')).toBeVisible()
+        await expect(dialog.getByRole('textbox', { name: S.password }), 'vẫn ở bước mật khẩu').toBeVisible()
+        await expectSignedInAs(page, B)
+
+        await dialog.getByRole('button', { name: S.back }).click()
+        await expect(accountRow(dialog, A)).toHaveCount(1)
+
+        await pickAndFillPassword(dialog, A)
         const recorded = waitForRecord(page)
-        await dialog.getByRole('button', { name: '切り替える' }).click()
+        await dialog.getByRole('button', { name: S.submit }).click()
         expect((await recorded).status()).toBe(204)
-        await expect(dialog).toBeHidden()
+        await expect(switchDialog(page)).toHaveCount(0)
+        await expectSignedInAs(page, A)
 
-        const reopened = await openSwitchDialog()
-        await expect(row(reopened, USER_B)).toHaveCount(1)
-        await expect(row(reopened, USER_C)).toHaveCount(1)
-        await expect(row(reopened, USER_A)).toHaveCount(0)
+        const reopened = await openSwitchDialog(page)
+        expect(await listedEmails(reopened)).toEqual([B.email, D.email, C.email])
     })
 
-    test('nút X → bỏ C khỏi danh sách của máy (xoá dòng device_user)', async () => {
-        const dialog = switchDialog()
-        await row(dialog, USER_C).getByRole('button', { name: 'リストから削除' }).click()
-        await expect(row(dialog, USER_C)).toHaveCount(0)
-        expect(await deviceUserCount(deviceId)).toBe(2)
+    test('nút X → bỏ C khỏi máy; mở lại vẫn mất; C login lại → xuất hiện lại', async () => {
+        const dialog = switchDialog(page)
+        await accountRow(dialog, C).getByRole('button', { name: S.remove }).click()
+        await expect(accountRow(dialog, C)).toHaveCount(0)
+        expect(await deviceUserEmails(deviceId)).not.toContain(C.email)
+
+        await closeSwitchDialog(page)
+        const reopened = await openSwitchDialog(page)
+        await expect(accountRow(reopened, C)).toHaveCount(0)
+        await closeSwitchDialog(page)
+
+        await loginAs(context, page, C.email)
+        expect(await deviceUserEmails(deviceId)).toContain(C.email)
+        const asC = await openSwitchDialog(page)
+        expect(await listedEmails(asC)).toEqual([A.email, B.email, D.email])
+        await closeSwitchDialog(page)
     })
 
-    test('user bị xoá khi dialog đang mở → bấm vào: báo lỗi và dòng biến mất', async () => {
-        const dialog = switchDialog()
-        await expect(row(dialog, USER_B)).toHaveCount(1)
+    test('user bị vô hiệu hoá: không hiện; bị vô hiệu hoá khi dialog đang mở → bấm vào báo lỗi', async () => {
+        await setUser(B.email, 'is_disabled = true')
+        let dialog = await openSwitchDialog(page)
+        await expect(accountRow(dialog, B)).toHaveCount(0)
+        await closeSwitchDialog(page)
 
-        await withDb((c) => c.query('DELETE FROM app_user WHERE email = $1', [USER_B.email]))
-        await row(dialog, USER_B).getByRole('button').first().click()
+        await setUser(B.email, 'is_disabled = false')
+        dialog = await openSwitchDialog(page)
+        await expect(accountRow(dialog, B)).toHaveCount(1)
 
-        await expect(page.getByText(ACCOUNT_GONE)).toBeVisible()
-        await expect(row(dialog, USER_B)).toHaveCount(0)
-        await expect(dialog.getByRole('textbox', { name: 'パスワード' }), 'không sang bước mật khẩu').toHaveCount(0)
-        await expect(dialog.getByText('このパソコンに保存されたアカウントはありません。')).toBeVisible()
+        await setUser(B.email, 'is_disabled = true')
+        await accountRow(dialog, B).getByRole('button').first().click()
+        await expect(page.getByText(S.accountGone)).toBeVisible()
+        await expect(accountRow(dialog, B)).toHaveCount(0)
+        await expect(dialog.getByRole('textbox', { name: S.password })).toHaveCount(0)
+
+        await setUser(B.email, 'is_disabled = false')
+        await closeSwitchDialog(page)
+    })
+
+    test('user chưa kích hoạt (không có mật khẩu) không hiện', async () => {
+        await setUser(A.email, 'password_hash = NULL')
+        let dialog = await openSwitchDialog(page)
+        await expect(accountRow(dialog, A)).toHaveCount(0)
+        await closeSwitchDialog(page)
+
+        await setUser(A.email, 'password_hash = $2', [passwordHash])
+        dialog = await openSwitchDialog(page)
+        await expect(accountRow(dialog, A)).toHaveCount(1)
+        await closeSwitchDialog(page)
+    })
+
+    test('quá 30 ngày không dùng trên máy này → không hiện', async () => {
+        const setLastLogin = (interval: string) =>
+            withDb((c) =>
+                c.query(
+                    `UPDATE device_user SET last_login_at = now() - $3::interval
+                     WHERE device_id = $1 AND user_id = (SELECT id FROM app_user WHERE email = $2)`,
+                    [deviceId, A.email, interval],
+                ),
+            )
+        await setLastLogin('31 days')
+        let dialog = await openSwitchDialog(page)
+        await expect(accountRow(dialog, A)).toHaveCount(0)
+        await closeSwitchDialog(page)
+
+        await setLastLogin('29 days')
+        dialog = await openSwitchDialog(page)
+        await expect(accountRow(dialog, A), '29 ngày vẫn trong hạn').toHaveCount(1)
+        await closeSwitchDialog(page)
+    })
+
+    test('user bị xoá khi dialog đang mở → bấm vào: báo lỗi, dòng biến mất, DB không còn dòng', async () => {
+        const dialog = await openSwitchDialog(page)
+        await expect(accountRow(dialog, D)).toHaveCount(1)
+
+        await withDb((c) => c.query('DELETE FROM app_user WHERE email = $1', [D.email]))
+        await accountRow(dialog, D).getByRole('button').first().click()
+
+        await expect(page.getByText(S.accountGone)).toBeVisible()
+        await expect(accountRow(dialog, D)).toHaveCount(0)
+        await expect(dialog.getByRole('textbox', { name: S.password }), 'không sang bước mật khẩu').toHaveCount(0)
+        expect(await deviceUserEmails(deviceId), 'FK cascade xoá dòng của D').not.toContain(D.email)
         await captureFixedUi(page, 'switch-user-account-gone')
+        await closeSwitchDialog(page)
+    })
+
+    test('tối đa 8 user, mới nhất trước', async () => {
+        // Older than every user who signed in for real, newest bulk first.
+        await withDb((c) =>
+            c.query(
+                `INSERT INTO device_user (device_id, user_id, last_login_at)
+                 SELECT $1, u.id, now() - interval '1 day' - (u.user_no || ' minutes')::interval
+                 FROM app_user u WHERE u.email = ANY($2)`,
+                [deviceId, BULK.map((u) => u.email)],
+            ),
+        )
+        const dialog = await openSwitchDialog(page)
+        await expect(dialog.getByRole('listitem')).toHaveCount(8)
+        // 9 candidates besides the caller (C): B (signed in today), bulk1..7 (1 day ago), and
+        // A (29 days ago since the previous test) — the 9th and oldest, so A is the one cut.
+        expect(await listedEmails(dialog)).toEqual([B.email, ...BULK.slice(0, 7).map((u) => u.email)])
+        await expect(accountRow(dialog, A), 'người thứ 9 (cũ nhất) bị cắt').toHaveCount(0)
+        await closeSwitchDialog(page)
+
+        await withDb((c) =>
+            c.query(
+                `DELETE FROM device_user WHERE device_id = $1
+                 AND user_id IN (SELECT id FROM app_user WHERE email = ANY($2))`,
+                [deviceId, BULK.map((u) => u.email)],
+            ),
+        )
+    })
+
+    test('máy khác có danh sách riêng', async ({ browser }) => {
+        const other = await browser.newContext({ ignoreHTTPSErrors: true })
+        try {
+            const otherPage = await other.newPage()
+            await loginAs(other, otherPage, A.email)
+            const otherDevice = await readDeviceId(otherPage)
+            devices.push(otherDevice)
+            expect(otherDevice).not.toBe(deviceId)
+            expect(await deviceUserEmails(otherDevice)).toEqual([A.email])
+
+            const dialog = await openSwitchDialog(otherPage)
+            await expect(dialog.getByText(S.empty), 'B, C của máy 1 không lọt sang máy 2').toBeVisible()
+        } finally {
+            await other.close()
+        }
+    })
+
+    test('workstation bị xoá (device-id cũ trong trình duyệt) → login vẫn được ghi vào máy mới', async () => {
+        await deleteDevices([deviceId])
+
+        // The first POST names the deleted workstation and is refused (403); the app then
+        // forgets that id, enrols a new workstation and records again — that one must land.
+        await context.clearCookies({ name: 'rt' })
+        await openLogin(page)
+        const refused = page.waitForResponse(
+            (r) => r.url().endsWith('/api/tenant/auth/device-accounts') && r.status() === 403,
+        )
+        const recorded = page.waitForResponse(
+            (r) => r.url().endsWith('/api/tenant/auth/device-accounts') && r.status() === 204,
+        )
+        await submitPassword(page, B.email)
+        await refused
+        await recorded
+        await expect(page).not.toHaveURL(/\/login/)
+        const reenrolled = await readDeviceId(page)
+        devices.push(reenrolled)
+        expect(reenrolled, 'device-id cũ bị bỏ, enroll lại').not.toBe(deviceId)
+        expect(await deviceUserEmails(reenrolled)).toEqual([B.email])
+
+        const dialog = await openSwitchDialog(page)
+        await expect(dialog.getByText(S.empty)).toBeVisible()
+        deviceId = reenrolled
+    })
+
+    test('別のアカウントでログイン → về màn login', async () => {
+        const dialog = switchDialog(page)
+        await dialog.getByRole('button', { name: S.loginAnother }).click()
+        await expect(switchDialog(page)).toHaveCount(0)
+        await expect(page).toHaveURL(/\/login/)
+        await expect(page.getByLabel('メールアドレス')).toBeVisible()
     })
 })
