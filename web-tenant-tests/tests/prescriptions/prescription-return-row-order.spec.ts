@@ -122,4 +122,37 @@ test.describe('処方 F9 確定 → 薬剤 mới chèn tại con trỏ như AddR
         expect(rows[1]).toMatch(FAMVIR.row)
         expect(rows[2]).toMatch(SYOHOSEN)
     })
+
+    test('R3: trong lúc áp dụng kết quả F9 lưới giữ nguyên, Shift+F5 bị chặn; xong thì dòng hiện ra một lần', async () => {
+        // drug-rx is held 3s so the apply window is wide enough to press keys in.
+        await page.route(/\/api\/tenant\/treatment\/drug-rx\?/, async (route) => {
+            await new Promise((r) => setTimeout(r, 3_000))
+            await route.fallback()
+        })
+        try {
+            await openTreatmentEntry(page, String(PAT_NO), TRT_DT)
+            await expect(page.locator('[data-footer-cell$=":footer-ten"]').first()).toBeFocused({ timeout: 30_000 })
+            await page.keyboard.press('Shift+F5')
+            await expect(page).toHaveURL(new RegExp(`/prescriptions/${PAT_NO}`), { timeout: 30_000 })
+            await tab(page, '院外処方').click()
+            await tab(page, '内服').click()
+            await page.getByRole('checkbox', { name: FAMVIR.list }).click()
+            await fkey(page, 'F9').click()
+            await expect(page).toHaveURL(new RegExp(`/treatments/${PAT_NO}`), { timeout: 30_000 })
+
+            await expect(page.locator('[aria-busy="true"]')).toHaveCount(1, { timeout: 15_000 })
+            expect(await dayRows(page)).toHaveLength(2)
+            await page.keyboard.press('Shift+F5')
+            await page.waitForTimeout(500)
+            await expect(page).toHaveURL(new RegExp(`/treatments/${PAT_NO}`))
+
+            await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, { timeout: 30_000 })
+            const rows = await dayRows(page)
+            expect(rows).toHaveLength(3)
+            expect(rows[2]).toMatch(FAMVIR.row)
+            await expect(page).toHaveURL(new RegExp(`/treatments/${PAT_NO}`))
+        } finally {
+            await page.unroute(/\/api\/tenant\/treatment\/drug-rx\?/)
+        }
+    })
 })
