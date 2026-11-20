@@ -3,17 +3,21 @@
  *   · N (9921) — role 「E2E処方なし」: treatments.use + patients.use, KHÔNG có prescriptions.*.
  *       PM1 sidebar không có 処方箋; mở thẳng /prescriptions/<patNo> → この画面を表示する権限がありません.
  *       PM2 trên 診療入力, Shift+F5 không làm gì (vẫn ở 診療入力) — cả màn giấy lẫn điện tử.
+ *       PM5 trên 窓口精算, nút 薬 (「処方せん」) hiện nhưng bấm không mở 処方 (lblMed_Click bị chặn).
  *   · U (9922) — role 「E2E処方利用のみ」: thêm prescriptions.use, KHÔNG có .register / .print.
  *       PM3 màn giấy: F5 印刷, F6 パック登録, F9 用法登録 bị khoá; F1–F4, F10 vẫn dùng được.
  *       PM4 màn điện tử: F6 (薬情 / 処方箋印刷) bị khoá; F9 確定 vẫn dùng được (lưu là quyền 診療入力).
+ *       PM6 trên 窓口精算, bấm nút 「処方せん」 → mở 処方箋 của ngày chưa thanh toán (from=counter-payment).
  * Quyền phía API (403) đã có ở role-master/permission-contract.ts — ở đây chỉ phần UI.
  *
  * Data: user + role do spec tự tạo (mật khẩu = mật khẩu owner, không TOTP), bệnh nhân seed (990000+) có
- * 再診 + 2 thuốc (600/0, 601/0) hôm nay; beforeAll / afterAll đều dọn. Mỗi user tốn 1 lần login UI.
+ * 再診 + 2 thuốc (600/0, 601/0) + 処方箋料 (117/6) hôm nay và một dòng unpaid 保険 của ngày đó (nút 薬 của
+ * 窓口精算 hiện 「処方せん」 khi ngày có 処方せん料); beforeAll / afterAll đều dọn (dropTestPatient xoá cả
+ * unpaid / acc_dat). Mỗi user tốn 1 lần login UI.
  */
 import { type APIRequestContext, type Page } from '@playwright/test'
 
-import { SEED_PAT_NO_BASE, dbEnabled, seedTestPatient, seedTreatmentRows } from '../_shared/db'
+import { SEED_PAT_NO_BASE, dbEnabled, seedTestPatient, seedTreatmentRows, withDb } from '../_shared/db'
 import { newTestPage, openTreatmentEntry, ryoCells } from '../_shared/entry'
 import { TODAY_ISO } from '../_shared/env'
 import { expect, releaseSharedPage, test } from '../_shared/session'
@@ -29,15 +33,17 @@ const PAT_NO = SEED_PAT_NO_BASE + 222
 const TRT_DT = TODAY_ISO
 const DRUG_A = { trtCd: 600, trtSb: 0, name: 'E2E薬剤甲' }
 
-const ROLE_NONE = { code: 'e2e-rx-none', name: 'E2E処方なし', permissions: ['patients.use', 'treatments.use'] }
+const ROLE_NONE = { code: 'e2e-rx-none', name: 'E2E処方なし', permissions: ['patients.use', 'treatments.use', 'counter-payments.use'] }
 const ROLE_USE = {
     code: 'e2e-rx-use',
     name: 'E2E処方利用のみ',
-    permissions: ['patients.use', 'treatments.use', 'prescriptions.use'],
+    permissions: ['patients.use', 'treatments.use', 'counter-payments.use', 'prescriptions.use'],
 }
 const N: TestUser = { userNo: 9921, email: 'e2e-rx-none@example.test', name: 'E2E 処方なし' }
 const U: TestUser = { userNo: 9922, email: 'e2e-rx-use@example.test', name: 'E2E 処方利用のみ' }
 const FORBIDDEN = 'この画面を表示する権限がありません'
+/** 窓口精算's 薬 button reads 処方せん when the day carries 処方せん料 (buildMedList). */
+const MED_BUTTON = '処方せん'
 
 const fkey = (page: Page, key: string) => page.locator(`[data-fkey="${key}"]`)
 
@@ -68,6 +74,13 @@ async function signIn(admin: Page, user: TestUser): Promise<Page> {
     return page
 }
 
+/** 窓口精算 of the seed patient, once the unpaid day has loaded and its 薬 button shows. */
+async function openCounterPayment(page: Page) {
+    await page.goto(`/counter-payments/${PAT_NO}`, { waitUntil: 'domcontentloaded' })
+    await expect(page.getByText('入金日').first()).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByRole('button', { name: MED_BUTTON, exact: true })).toBeVisible({ timeout: 30_000 })
+}
+
 /** 診療入力 of the seed patient with the cursor on a row of the day. */
 async function openEntry(page: Page) {
     await openTreatmentEntry(page, String(PAT_NO), TRT_DT)
@@ -92,7 +105,18 @@ test.describe('処方 theo quyền prescriptions.*', () => {
             { trtCd: 110, trtSb: 0, trtPt: 59, trtCnt: 1, dspTrt: '歯科再診料' },
             { trtCd: DRUG_A.trtCd, trtSb: DRUG_A.trtSb, trtPt: 0, dspTrt: DRUG_A.name },
             { trtCd: 601, trtSb: 0, trtPt: 0, dspTrt: 'E2E薬剤乙' },
+            { trtCd: 117, trtSb: 6, trtPt: 60, trtCnt: 1, dspTrt: '処方箋料(その他)' },
         ])
+        await withDb(async (c) => {
+            await c.query('DELETE FROM unpaid WHERE pat_no = $1', [PAT_NO])
+            // One 保険 unpaid row for the day: 精算 opens on it and reads that day's 処置.
+            await c.query(
+                `INSERT INTO unpaid (trt_dt, trt_cnt, pat_no, km_cd, score, claim_amt, discount, tax, rece_amt,
+                                     rece_kbn, sflg, att_dr, acc_tm, pat_br, lflg, score_d_1, score_d_9)
+                 VALUES ($1::date, 1, $2, 40, 119, 360, 0, 0, -1, 1, 1, 1, now(), 1, 0, 59, 60)`,
+                [TRT_DT, PAT_NO],
+            )
+        })
     })
 
     test.afterAll(async () => {
@@ -133,6 +157,15 @@ test.describe('処方 theo quyền prescriptions.*', () => {
                 await expect(ryoCells(page).first()).toBeVisible()
             })
         }
+
+        test('PM5: 窓口精算 — bấm nút 「処方せん」 không mở 処方', async () => {
+            await routeRxScreen(page, false)
+            await openCounterPayment(page)
+            await page.getByRole('button', { name: MED_BUTTON, exact: true }).click()
+            await page.waitForTimeout(1_500)
+            await expect(page).toHaveURL(new RegExp(`/counter-payments/${PAT_NO}`))
+            await expect(page.getByText('入金日').first()).toBeVisible()
+        })
     })
 
     test.describe('U: có prescriptions.use, không có .register / .print', () => {
@@ -173,6 +206,17 @@ test.describe('処方 theo quyền prescriptions.*', () => {
             await expect(fkey(page, 'F9')).toBeEnabled()
             await fkey(page, 'F9').click()
             await expect(page).toHaveURL(new RegExp(`/treatments/${PAT_NO}`), { timeout: 30_000 })
+        })
+
+        test('PM6: 窓口精算 — bấm nút 「処方せん」 mở 処方箋 của ngày chưa thanh toán', async () => {
+            await routeRxScreen(page, false)
+            await openCounterPayment(page)
+            await page.getByRole('button', { name: MED_BUTTON, exact: true }).click()
+            await expect(page).toHaveURL(
+                new RegExp(`/prescriptions/${PAT_NO}\\?trtDt=${TRT_DT}&from=counter-payment`),
+                { timeout: 30_000 },
+            )
+            await expect(page.getByText(DRUG_A.name).first()).toBeVisible({ timeout: 30_000 })
         })
     })
 })
