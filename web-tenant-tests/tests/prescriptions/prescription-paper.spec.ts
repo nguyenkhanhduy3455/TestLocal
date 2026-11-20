@@ -2,7 +2,8 @@
  * 処方箋 (paper, frm503002) — Shift+F5 from 診療入力, 用法登録 (frm503004) and
  * 処方箋パック登録 (frm503003).
  *
- * Runs on the paper screen, i.e. `inp.rxScreenUse` absent / false (the default).
+ * Runs on the paper screen: GET /tenant/settings is rewritten to `inp.rxScreenUse` = false, so the spec
+ * does not depend on the tenant's own setting.
  *
  * Data: one self-built patient (990000+) with a 再診 row (so AutoSantei stays quiet)
  * and two drug rows (trt_cd 600/601, trt_pt 0) on the test day. The 用法 / パック
@@ -52,6 +53,16 @@ const PRESCRIPTION_PRINTER_KEY = 5
 const PRINTER_NOTICE = '処方せん印刷用プリンタ設定が可能になりました。'
 
 const fkey = (page: Page, key: string) => page.locator(`[data-fkey="${key}"]`)
+
+async function routePaperScreen(page: Page) {
+    await page.route(/\/api\/tenant\/settings(\?|$)/, async (route) => {
+        if (route.request().method() !== 'GET') return route.fallback()
+        const res = await route.fetch()
+        const json = (await res.json()) as { data?: { values?: Record<string, unknown> } }
+        if (json.data?.values) json.data.values['inp.rxScreenUse'] = false
+        await route.fulfill({ response: res, json })
+    })
+}
 
 const AGENT_CORS = {
     'Access-Control-Allow-Origin': '*',
@@ -110,6 +121,7 @@ test.describe('処方箋 (paper)', () => {
     test.beforeAll(async ({ authedPage }) => {
         page = authedPage
         agent = await routeAgentPrint(page, AGENT_AVAILABLE ? 'real' : 'preview')
+        await routePaperScreen(page)
         await seedTestPatient({ patNo: PAT_NO })
         await withDb((c) =>
             c.query(
