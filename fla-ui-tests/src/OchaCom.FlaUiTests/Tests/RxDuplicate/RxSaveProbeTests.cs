@@ -91,4 +91,37 @@ public sealed class RxSaveProbeTests : UiTestBase
             try { ScreenCapture.CaptureToFile(ArtifactDir(), "x_exception"); } catch { /* ignore */ }
         }
     }
+
+    /// <summary>
+    /// 登録 thẳng, KHÔNG qua F5: UpdateRx → setParam210002 dựng lại đơn của lượt khám ở dòng con trỏ,
+    /// Tag lấy theo <c>FirstOrDefault</c> trên DataTable của lưới (frm203002.cs:10509). Đáp án ở DB
+    /// (usage_nm / cnt1 của RX_USAGE / RX_DETAIL), so ảnh chụp SQL trước/sau (script ngoài).
+    /// </summary>
+    [Test, Order(2)]
+    public void Tc0b_Touroku_NoF5()
+    {
+        Log($"=== KQ-2 === 診療入力 {Settings.Patient.PatNo} ngày {TrtDate:yyyy-MM-dd}: 登録 (End) không qua F5");
+        try
+        {
+            Uia.ForceForeground(Screen.Window.Properties.NativeWindowHandle);
+            Uia.SendKey(Vk.End);
+            for (var round = 1; round <= 4; round++)
+            {
+                var box = Waits.TryFor(() => MsgBoxWin32.First(App.ProcessId), TimeSpan.FromSeconds(round == 1 ? 20 : 8));
+                if (box is null) { Log($"=== KQ-2 === vòng {round}: không còn hộp thoại Win32"); break; }
+                Log($"=== KQ-2 === vòng {round}: hộp thoại 「{Txt.N(box.Text)}」 nút={string.Join("/", MsgBoxWin32.ButtonCaptions(box.Hwnd))}");
+                ScreenCapture.CaptureToFile(ArtifactDir(), $"11_dialog{round}");
+                var ok = MsgBoxWin32.ClickButton(box.Hwnd, "はい(&Y)", "はい", "&Yes", "Yes", "OK");
+                Log($"=== KQ-2 === vòng {round}: bấm nút = {ok}");
+                Waits.Step(); Waits.Step();
+            }
+            Log("=== KQ-2 === xong; màn 診療入力 " + (App.Window("frm203002") is null ? "đã đóng" : "vẫn mở"));
+            ScreenCapture.CaptureToFile(ArtifactDir(), "12_after-save");
+        }
+        catch (Exception e)
+        {
+            Log("=== KQ-2 === NGOẠI LỆ: " + e.Message + " | hộp thoại: " + DialogsNow());
+            try { ScreenCapture.CaptureToFile(ArtifactDir(), "x2_exception"); } catch { /* ignore */ }
+        }
+    }
 }
