@@ -707,7 +707,13 @@ test.describe("自動算定 — 初診/再診 (modSave.AutoSantei)", () => {
   /** Mở bệnh nhân rồi trả lời confirm 初診 bằng No nếu nó bung (Rule 10.3). */
   const openForAuto2 = async (patNo: string) => {
     await openFresh(patNo);
-    if ((await santeiDialog(page).count()) > 0) {
+    // openFresh returns on the /autosantei response; the prompt mounts a render later, so a bare
+    // count() here could miss it and leave it hanging (自動算定２ only runs once it is answered).
+    const prompted = await santeiDialog(page)
+      .waitFor({ state: "visible", timeout: 5000 })
+      .then(() => true)
+      .catch(() => false);
+    if (prompted) {
       await santeiBtn(page, "No").click();
       await expect(santeiDialog(page)).toHaveCount(0, { timeout: 10000 });
     }

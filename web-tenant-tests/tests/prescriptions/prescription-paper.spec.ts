@@ -534,6 +534,49 @@ test.describe('処方箋 (paper)', () => {
             await dialog().locator('[data-fkey="F10"]').click()
             await expect(dialog()).toBeHidden()
         })
+
+        test('bố cục frm503006: lưới trên, khung nhập dưới, グループ dòng riêng; click chỉ chọn, double-click / Enter mới nạp', async () => {
+            await fkey(page, 'F9').click()
+            await expect(dialog()).toBeVisible()
+            const cd = dialog().getByLabel('コード', { exact: true })
+            const rows = dialog().locator('div.grid.cursor-pointer')
+            // The selected row's own class, not the `hover:bg-primary/5` every row carries.
+            const SELECTED_ROW = /(^|\s)bg-primary(\s|$)/
+            await expect(rows.nth(1)).toBeVisible()
+
+            // Designer: dgvView (y 21) sits above the input box (コード y 261, グループ y 290, 用法 y 320).
+            const gridBox = (await rows.first().boundingBox())!
+            const cdBox = (await cd.boundingBox())!
+            const grpBox = (await dialog().getByLabel('グループ', { exact: true }).boundingBox())!
+            const usageBox = (await dialog().getByLabel('用法', { exact: true }).boundingBox())!
+            expect(gridBox.y).toBeLessThan(cdBox.y)
+            expect(cdBox.y).toBeLessThan(grpBox.y)
+            expect(grpBox.y).toBeLessThan(usageBox.y)
+            await expect(dialog().getByText('グループ', { exact: true })).toBeVisible()
+
+            // A WinForm grid always has a selected row: the first one on open.
+            await expect(rows.first()).toHaveClass(SELECTED_ROW)
+
+            // Click only moves the selection (dgvView has no CellClick handler).
+            await rows.nth(1).click()
+            await expect(rows.nth(1)).toHaveClass(SELECTED_ROW)
+            await expect(rows.first()).not.toHaveClass(SELECTED_ROW)
+            await expect(cd).toHaveValue('')
+
+            // CellDoubleClick → defData.
+            const secondCd = (await rows.nth(1).locator('div').first().innerText()).trim()
+            await rows.nth(1).dblclick()
+            await expect(cd).toHaveValue(secondCd)
+
+            // Enter on the selected row → defData.
+            await rows.first().click()
+            const firstCd = (await rows.first().locator('div').first().innerText()).trim()
+            await rows.first().press('Enter')
+            await expect(cd).toHaveValue(firstCd)
+
+            await dialog().locator('[data-fkey="F10"]').click()
+            await expect(dialog()).toBeHidden()
+        })
     })
 
     test.describe('処方箋パック登録 (F6)', () => {
