@@ -127,24 +127,41 @@ test.describe("処方 から戻っても自動算定を再実行しない", () =
     });
   }
 
-  /** Shift+F5 from the 日計 row, answers 保存しますか, then F10 back to the same 診療入力 entry. */
-  async function roundTripRx(save: "yes" | "no") {
+  /**
+   * Shift+F5 from the 日計 row, then F10 back to the same 診療入力 entry. `save`: the answer to
+   * 保存しますか (処方箋 paper), or `none` when the screen must leave without asking (処方 electronic,
+   * frm203002 only hides).
+   */
+  async function roundTripRx(
+    save: "yes" | "no" | "none",
+    onRx?: () => Promise<void>,
+  ) {
     await page
       .getByText(/【日計/)
       .first()
       .click();
+    const onRxUrl = new RegExp(`/prescriptions/${PAT_NO}`);
     // The screen drops F-keys until the on-open AutoSantei has settled (R0), so press again
-    // until the leave gate answers, as an operator would.
+    // until it answers, as an operator would.
     await expect(async () => {
-      if ((await saveDialog(page).count()) === 0)
+      if ((await saveDialog(page).count()) === 0 && !onRxUrl.test(page.url()))
         await page.keyboard.press("Shift+F5");
-      await expect(saveDialog(page)).toBeVisible({ timeout: 3_000 });
+      if (save === "none")
+        await expect(page).toHaveURL(onRxUrl, { timeout: 3_000 });
+      else await expect(saveDialog(page)).toBeVisible({ timeout: 3_000 });
     }).toPass({ timeout: 30_000 });
-    await saveDialog(page)
-      .getByRole("button", {
-        name: save === "yes" ? /^(はい|Yes)$/ : /^(いいえ|No)$/,
-      })
-      .click();
+    if (save === "none") {
+      expect(
+        await saveDialog(page).count(),
+        "処方 (điện tử): Shift+F5 không được hỏi 保存しますか",
+      ).toBe(0);
+    } else {
+      await saveDialog(page)
+        .getByRole("button", {
+          name: save === "yes" ? /^(はい|Yes)$/ : /^(いいえ|No)$/,
+        })
+        .click();
+    }
     await expect(page).toHaveURL(new RegExp(`/prescriptions/${PAT_NO}`), {
       timeout: 30_000,
     });
@@ -159,6 +176,7 @@ test.describe("処方 から戻っても自動算定を再実行しない", () =
         timeout: 30_000,
       });
     await page.waitForLoadState("networkidle");
+    await onRx?.();
     await fkey(page, "F10").click();
     await expect(page).toHaveURL(new RegExp(`/treatments/${PAT_NO}`), {
       timeout: 30_000,
@@ -239,33 +257,94 @@ test.describe("処方 から戻っても自動算定を再実行しない", () =
     await expect(cmtPicker).toBeHidden();
   });
 
-  test("R1: 保存しますか → いいえ, quay về bằng F10 → không hỏi 初診 lại", async () => {
+  const syosinRows = () =>
+    page.locator('[data-grid-cell$="|2"]').filter({ hasText: SYOSIN_ROW });
+  const savedRowsOfDay = async () =>
+    (
+      await withDb((c) =>
+        c.query(
+          "SELECT 1 FROM trn_trn WHERE pat_no = $1 AND trt_dt = $2::date",
+          [PAT_NO, TRT_DT],
+        ),
+      )
+    ).rowCount ?? 0;
+
+  test("R1: 処方 điện tử — Shift+F5 không hỏi lưu; F10 quay về: dòng 初診 chưa lưu còn nguyên, không hỏi 初診 lại", async () => {
+    await withDb((c) =>
+      c.query("DELETE FROM trn_trn WHERE pat_no = $1", [PAT_NO]),
+    );
     await openAndBillSyosin();
-    await roundTripRx("no");
+    await roundTripRx("none", async () => {
+      expect(
+        await savedRowsOfDay(),
+        "R1: không có 部位 thì WinForm không lưu gì khi sang 処方",
+      ).toBe(0);
+    });
     await expectNoSanteiPrompt("R1");
+    await expect(
+      syosinRows().first(),
+      "R1: lưới chưa lưu phải còn khi quay về (frm203002 chỉ Hide)",
+    ).toBeVisible();
+    expect(await savedRowsOfDay()).toBe(0);
+    // Still unsaved: leaving 診療入力 asks as usual.
+    await fkey(page, "F10").click();
+    await expect(saveDialog(page)).toBeVisible({ timeout: 10_000 });
+    await saveDialog(page)
+      .getByRole("button", { name: /^(キャンセル|Cancel)$/ })
+      .click();
+    await expect(saveDialog(page)).toBeHidden();
   });
 
-  test("R2: 保存しますか → はい, quay về bằng F10 → không hỏi 初診 lại, dòng 初診 vẫn còn", async () => {
+  test("R2: 処方 điện tử, lượt khám có 部位 — Shift+F5 lưu không hỏi (SaveChangesWithoutQuestion)", async () => {
     test.skip(
       !allowSave,
       "Cần TEST_ALLOW_SAVE=1: Shift+F5 lưu 診療入力 của bệnh nhân seed",
     );
-    await openAndBillSyosin();
-    await roundTripRx("yes");
-    await expectNoSanteiPrompt("R2");
-    await expect(
-      page
-        .locator('[data-grid-cell$="|2"]')
-        .filter({ hasText: SYOSIN_ROW })
-        .first(),
-    ).toBeVisible();
-    const saved = await withDb((c) =>
-      c.query("SELECT 1 FROM trn_trn WHERE pat_no = $1 AND trt_dt = $2::date", [
-        PAT_NO,
-        TRT_DT,
-      ]),
+    await withDb((c) =>
+      c.query("DELETE FROM trn_trn WHERE pat_no = $1", [PAT_NO]),
     );
-    expect(saved.rowCount).toBeGreaterThan(0);
+    // A 部位病名行 and a 処置 under it; deleting the 処置 leaves the visit unsaved with its 部位.
+    await seedTreatmentRows(PAT_NO, TRT_DT, [
+      {
+        trtCd: 0,
+        trtSb: 0,
+        trtPt: 0,
+        trtCnt: 0,
+        dspTrt: "",
+        bui: [1],
+        dspBui: "全顎",
+        disCd: [103],
+        disSb: [0],
+        dspDis: "R2部位",
+      },
+      { trtCd: 110, trtSb: 0, trtPt: 59, trtCnt: 1, dspTrt: "歯科再診料" },
+    ]);
+    expect(await savedRowsOfDay()).toBe(2);
+    await page.goto(`/treatments/${PAT_NO}?trtDt=${TRT_DT}`, {
+      waitUntil: "domcontentloaded",
+    });
+    const saiRow = page
+      .locator('[data-grid-cell$="|2"]')
+      .filter({ hasText: "歯科再診料" });
+    await expect(saiRow).toBeVisible({ timeout: 60_000 });
+    await page.waitForLoadState("networkidle");
+    await saiRow.click();
+    await saiRow.click({ button: "right" });
+    await page
+      .getByRole("menu")
+      .getByRole("button", { name: "行削除" })
+      .click();
+    await expect(saiRow).toHaveCount(0, { timeout: 10_000 });
+
+    await roundTripRx("none", async () => {
+      expect(
+        await savedRowsOfDay(),
+        "R2: lượt khám có 部位 → phải lưu lặng lẽ (SaveChangesWithoutQuestion) trước khi sang 処方",
+      ).toBe(1);
+    });
+    await expectNoSanteiPrompt("R2");
+    await expect(saiRow).toHaveCount(0);
+    await expect(page.getByText("R2部位")).toBeVisible();
   });
 
   test("R3: 処方箋 (giấy), 保存しますか → いいえ, F10 quay về → HỎI LẠI 初診 như WinForm", async () => {
