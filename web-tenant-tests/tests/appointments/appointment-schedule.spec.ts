@@ -44,7 +44,8 @@ test.describe.configure({ mode: 'serial', timeout: 180_000 })
 skipWithReason(!dbEnabled, 'Cần TEST_DB=1 để seed bệnh nhân / yoyaku')
 
 const PAT_NO = 990212
-const PAT_NM = 'E2E予約患者'
+// 苗字 and 名前 split by a space, as 患者登録 requires (E00010) before it lets Shift+F8 leave.
+const PAT_NM = 'E2E　予約患者'
 const NEW_PAT_NO = 99999999
 const UNREGISTERED_NM = 'E2E未登録'
 const MONTHS_AHEAD = 12
@@ -290,6 +291,41 @@ test.describe('予約明細 — lưới tuần + 予約登録 (frm206002 / frm20
         // Chờ form 患者登録 nạp xong bệnh nhân (tên cũng có trên lưới 予約明細 còn đang hiện, nên không chờ theo
         // text); F10 bấm sớm hơn thì 患者登録 về thẳng danh sách.
         await expect(patientFieldInput(page, '保険者番号')).toBeVisible({ timeout: 30_000 })
+        await expect(page.locator(`input[value="${PAT_NM}"]`).first()).toBeVisible({ timeout: 30_000 })
+        await page.keyboard.press('F10')
+        await expect(page.getByRole('heading', { name: '予 約 明 細' })).toBeVisible({ timeout: 30_000 })
+        await expect(page).toHaveURL(new RegExp(`/appointments/detail\\?date=${day}`))
+        await step()
+    })
+
+    test('TC-5b — 2 患者登録 → Shift+F8 口腔内情報 → 戻る ⇒ 患者登録 → 戻る ⇒ 予約明細 (CommonHistory LIFO)', async () => {
+        await press(cellAt(row0), cellAt(row0), 'right')
+        await expect(page.getByRole('menu')).toBeVisible()
+        await page.keyboard.press('2')
+        await expect(page).toHaveURL(new RegExp(`/patients/registration\\?patientNo=(%22)?${PAT_NO}`), { timeout: 20_000 })
+        await expect(page.locator(`input[value="${PAT_NM}"]`).first()).toBeVisible({ timeout: 30_000 })
+
+        await page.keyboard.press('Shift+F8')
+        // A prompt on the way out (validation OK / save いいえ) is answered so nothing is written.
+        const oral = new RegExp(`/oral-examinations/${PAT_NO}`)
+        for (let i = 0; i < 3 && !oral.test(page.url()); i++) {
+            const box = alert()
+            if (!(await box.isVisible().catch(() => false))) {
+                await page.waitForTimeout(500)
+                continue
+            }
+            const no = box.getByRole('button', { name: 'いいえ', exact: true })
+            await ((await no.isVisible()) ? no : box.getByRole('button', { name: 'OK' })).click()
+        }
+        await expect(page).toHaveURL(oral, { timeout: 20_000 })
+        await expect(page.getByRole('heading', { name: /口\s*腔\s*内\s*情\s*報/ })).toBeVisible({ timeout: 30_000 })
+
+        // 口腔内情報 was opened by 患者登録, so its 戻る goes there first, not straight back to 予約明細.
+        await page.keyboard.press('F10')
+        // 口腔内情報 asks 登録せずに終了してよろしいですか？ on every 戻る.
+        await expect(alert()).toContainText('登録せずに終了してよろしいですか')
+        await closeAlert()
+        await expect(page).toHaveURL(new RegExp(`/patients/registration\\?patientNo=(%22)?${PAT_NO}`), { timeout: 20_000 })
         await expect(page.locator(`input[value="${PAT_NM}"]`).first()).toBeVisible({ timeout: 30_000 })
         await page.keyboard.press('F10')
         await expect(page.getByRole('heading', { name: '予 約 明 細' })).toBeVisible({ timeout: 30_000 })
