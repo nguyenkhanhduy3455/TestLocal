@@ -501,5 +501,17 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
         await expect(cells(td, 'tplan')).toHaveText(['E2E-C', 'E2E-B2'])
         await page.keyboard.press('F10')
         await expect(td).toBeHidden()
+
+        // ✕ (FixedToolWindow, không có FormClosing) ⇒ đóng luôn dù đã sửa, không Q00004, không ghi.
+        await page.keyboard.press('F7')
+        await cells(td, 'tplan').first().click()
+        await td.getByRole('button', { name: '下へ' }).click()
+        await expect(cells(td, 'tplan')).toHaveText(['E2E-B2', 'E2E-C'])
+        await td.getByRole('button', { name: '閉じる', exact: true }).click()
+        await expect(td).toBeHidden()
+        await expect(alert()).toBeHidden()
+        expect(
+            await withDb(async (c) => (await c.query<{ tplan: string }>('SELECT tplan FROM chiryo ORDER BY sort')).rows.map((r) => r.tplan)),
+        ).toEqual(['E2E-C', 'E2E-B2'])
     })
 })
