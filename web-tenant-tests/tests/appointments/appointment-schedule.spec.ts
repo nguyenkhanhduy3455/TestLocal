@@ -1,9 +1,11 @@
 import { type Locator, type Page } from '@playwright/test'
 
+import { AGENT_AVAILABLE, AGENT_SKIP_REASON, type AgentPrintStub, routeAgentPrint } from '../_shared/agent-print'
 import { captureFixedUi } from '../_shared/capture'
 import { dbEnabled, deleteTestPatient, seedTestPatient, withDb } from '../_shared/db'
 import { openPatientRegistration, patientFieldInput } from '../_shared/entry'
 import { MSG } from '../_shared/msgtbl'
+import { foldForCompare, readPdf } from '../_shared/pdf-content'
 import { expect, releaseSharedPage, test } from '../_shared/session'
 import { makeStep, skipWithReason } from '../_shared/step'
 
@@ -23,9 +25,12 @@ import { makeStep, skipWithReason } from '../_shared/step'
  *  - F4 / F5 dời kỳ 7 ngày; F10 ⇒ 予約一覧 tháng của _selectDate.
  *
  * GHI: bệnh nhân 990212 (seedTestPatient) + 2 dòng yoyaku seed (990212 và 未登録患者 99999999 'E2E未登録') ở một
- * ngày mở cửa 12 tháng sau, cộng dòng TC-2 tự tạo; afterAll xoá cả yoyaku_deleted. Cần TEST_DB=1. Không in thật
- * (agent chưa có rpt206001/206002): TC-6 chỉ chạy nhánh E00024 khi hôm nay không có 予約.
- *   TEST_DB=1 npx playwright test tests/appointments/appointment-schedule.spec.ts
+ * ngày mở cửa 12 tháng sau, cộng dòng TC-2 tự tạo; TC-6b seed thêm 1 予約 HÔM NAY cho 990212 để in; afterAll xoá
+ * cả yoyaku_deleted. Cần TEST_DB=1.
+ *
+ * IN (TC-6b): agent thật render preview rpt206001 (予約表, mẫu theo チェア数) và rpt206002 (予約リスト) — chỉ preview,
+ * /v1/print bị route chặn; tải PDF rồi soi số + tên bệnh nhân có trên giấy. Cần TEST_AGENT=1 (agent qua tunnel).
+ *   TEST_DB=1 TEST_AGENT=1 npx playwright test tests/appointments/appointment-schedule.spec.ts
  */
 
 test.describe.configure({ mode: 'serial', timeout: 180_000 })
@@ -105,9 +110,12 @@ test.describe('予約明細 — lưới tuần + 予約登録 (frm206002 / frm20
             ),
         )
 
+    let agent: AgentPrintStub | undefined
+
     test.beforeAll(async ({ authedPage }) => {
         page = authedPage
         step = makeStep(page)
+        agent = await routeAgentPrint(page, AGENT_AVAILABLE ? 'real' : 'preview')
         await seedTestPatient({ patNo: PAT_NO, patNm: PAT_NM })
         await withDb(async (c) => {
             const iin = (await c.query('SELECT * FROM mst_iin_1 WHERE key_id = 1')).rows[0]
@@ -141,8 +149,19 @@ test.describe('予約明細 — lưới tuần + 予約登録 (frm206002 / frm20
     })
 
     test.afterAll(async () => {
+        await agent?.dispose()
         await releaseSharedPage(page)
         await withDb(async (c) => {
+            // 予約 hôm nay của TC-6b (xoá ở yoyaku thì trigger chép sang yoyaku_deleted).
+            for (const t of ['yoyaku', 'yoyaku_deleted']) {
+                await c
+                    .query(
+                        `DELETE FROM ${t} WHERE pat_no = $1 AND st_dt >= $2::timestamp AT TIME ZONE 'Asia/Tokyo'
+                            AND st_dt < ($2::timestamp + interval '1 day') AT TIME ZONE 'Asia/Tokyo'`,
+                        [PAT_NO, now.d],
+                    )
+                    .catch(() => {})
+            }
             for (const t of ['yoyaku', 'yoyaku_deleted']) {
                 await c
                     .query(
@@ -282,8 +301,8 @@ test.describe('予約明細 — lưới tuần + 予約登録 (frm206002 / frm20
                 (
                     await c.query(
                         `SELECT count(*) AS n FROM yoyaku
-                          WHERE st_dt >= $1::date AT TIME ZONE 'Asia/Tokyo'
-                            AND st_dt < ($1::date + 1) AT TIME ZONE 'Asia/Tokyo'`,
+                          WHERE st_dt >= $1::timestamp AT TIME ZONE 'Asia/Tokyo'
+                            AND st_dt < ($1::timestamp + interval '1 day') AT TIME ZONE 'Asia/Tokyo'`,
                         [now.d],
                     )
                 ).rows[0].n,
@@ -299,6 +318,48 @@ test.describe('予約明細 — lưới tuần + 予約登録 (frm206002 / frm20
         await page.keyboard.press('F9')
         await expect(alert()).toContainText('入力された日付の予約がありません。')
         await closeAlert()
+        await step()
+    })
+
+    test('TC-6b — F1 予約表 / F2 予約リスト: agent thật render preview, PDF có số + tên bệnh nhân', async () => {
+        test.skip(!AGENT_AVAILABLE, AGENT_SKIP_REASON)
+        // 予約 hôm nay 10:00–10:30 JST, Chair 1 (日付入力 mặc định hôm nay).
+        await withDb((c) =>
+            c.query(
+                `INSERT INTO yoyaku (st_dt, ed_dt, chair, pat_no, pat_nm, res_kbn, res_sts)
+                 VALUES (($1::date + time '10:00') AT TIME ZONE 'Asia/Tokyo', ($1::date + time '10:30') AT TIME ZONE 'Asia/Tokyo',
+                         1, $2, $3, 0, 10)`,
+                [now.d, PAT_NO, PAT_NM],
+            ),
+        )
+        for (const [key, title] of [
+            ['F1', '予約表'],
+            ['F2', '予約リスト'],
+        ] as const) {
+            await page.keyboard.press(key)
+            const picker = titled('日付入力').last()
+            await expect(picker).toBeVisible()
+            await page.keyboard.press('F9')
+            const preview = page.getByRole('dialog').filter({ hasText: `${title}プレビュー` }).last()
+            await expect(preview, `${title}: agent không trả preview`).toBeVisible({ timeout: 90_000 })
+            const src = await preview.locator('iframe').getAttribute('src')
+            expect(src, `${title}: iframe không có src`).toMatch(/\/tmp\/[0-9a-fA-F-]{36}\.pdf\?ticket=/)
+            const res = await page.request.get(src!.split('#')[0]!)
+            expect(res.ok(), `${title}: tải PDF lỗi ${res.status()}`).toBe(true)
+            const body = await res.body()
+            await test.info().attach(`${title}.pdf`, { body, contentType: 'application/pdf' })
+            const pdf = await readPdf(body)
+            console.log(`PDF ${title} (${body.length} byte, ${pdf.pageCount} trang):`, pdf.text.replace(/\s+/g, ' ').slice(0, 300))
+            await test.info().attach(`${title}.txt`, { body: pdf.text, contentType: 'text/plain' })
+            const text = foldForCompare(pdf.text)
+            expect(text, `${title}: thiếu tên bệnh nhân`).toContain(foldForCompare(PAT_NM))
+            expect(text, `${title}: thiếu số bệnh nhân`).toContain(String(PAT_NO))
+            // 予約リスト in 予約時間 theo giờ Nhật.
+            if (key === 'F2') expect(pdf.text, '予約リスト: sai 予約時間').toMatch(/10:00\s*～\s*10:30/)
+            await captureFixedUi(page, `appointment-print-${key === 'F1' ? 'summary' : 'list'}`)
+            await preview.getByRole('button', { name: 'F10 戻る' }).click()
+            await expect(preview).toBeHidden({ timeout: 10_000 })
+        }
         await step()
     })
 
