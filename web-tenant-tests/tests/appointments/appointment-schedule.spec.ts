@@ -1,6 +1,12 @@
 import { type Locator, type Page } from '@playwright/test'
 
-import { AGENT_AVAILABLE, AGENT_SKIP_REASON, type AgentPrintStub, routeAgentPrint } from '../_shared/agent-print'
+import {
+    AGENT_AVAILABLE,
+    AGENT_SKIP_REASON,
+    type AgentPrintStub,
+    fetchDatasource,
+    routeAgentPrint,
+} from '../_shared/agent-print'
 import { captureFixedUi } from '../_shared/capture'
 import { dbEnabled, deleteTestPatient, seedTestPatient, withDb } from '../_shared/db'
 import { openPatientRegistration, patientFieldInput } from '../_shared/entry'
@@ -359,6 +365,60 @@ test.describe('予約明細 — lưới tuần + 予約登録 (frm206002 / frm20
             await captureFixedUi(page, `appointment-print-${key === 'F1' ? 'summary' : 'list'}`)
             await preview.getByRole('button', { name: 'F10 戻る' }).click()
             await expect(preview).toBeHidden({ timeout: 10_000 })
+        }
+        await step()
+    })
+
+    test('TC-6c — 予約表 theo チェア数 1 / 3 / 4 ⇒ rpt20600101 / 103 / 104 (getReportNo)', async () => {
+        test.skip(!AGENT_AVAILABLE, AGENT_SKIP_REASON)
+        // Token của job in TC-6b — gọi API 予約設定 như người dùng (API tự xoá cache tenant_config).
+        const auth = agent!.starts.at(-1)?.authorization
+        expect(auth, 'TC-6b chưa mở job in nào').toBeTruthy()
+        const settingsUrl = '/api/tenant/settings/yoyaku'
+        const headers = { Authorization: auth! }
+        const original = (await (await page.request.get(settingsUrl, { headers })).json()).data as {
+            appoFlg: number
+            chair: number
+            youbi: number
+        }
+        const putChair = async (chair: number) => {
+            const res = await page.request.put(settingsUrl, {
+                headers,
+                data: { appoFlg: original.appoFlg, chair, youbi: original.youbi },
+            })
+            expect(res.status(), `PUT 予約設定 chair=${chair}: ${(await res.text()).slice(0, 200)}`).toBe(200)
+        }
+        try {
+            for (const [chair, reportId] of [
+                [1, 'rpt20600101'],
+                [3, 'rpt20600103'],
+                [4, 'rpt20600104'],
+            ] as const) {
+                await putChair(chair)
+                agent!.reset()
+                await page.keyboard.press('F1')
+                await expect(titled('日付入力').last()).toBeVisible()
+                await page.keyboard.press('F9')
+                const preview = page.getByRole('dialog').filter({ hasText: '予約表プレビュー' }).last()
+                await expect(preview, `chair=${chair}: agent không trả preview`).toBeVisible({ timeout: 90_000 })
+                const ds = await fetchDatasource(page, await agent!.waitForStart())
+                expect(ds.data.renderRequest?.reportId, `chair=${chair}: sai mẫu 予約表`).toBe(reportId)
+
+                const src = await preview.locator('iframe').getAttribute('src')
+                const res = await page.request.get(src!.split('#')[0]!)
+                expect(res.ok(), `chair=${chair}: tải PDF lỗi ${res.status()}`).toBe(true)
+                const body = await res.body()
+                await test.info().attach(`${reportId}.pdf`, { body, contentType: 'application/pdf' })
+                const pdf = await readPdf(body)
+                console.log(`PDF ${reportId} (${pdf.pageCount} trang):`, pdf.text.replace(/\s+/g, ' ').slice(0, 300))
+                const text = foldForCompare(pdf.text)
+                expect(text, `${reportId}: thiếu tên bệnh nhân`).toContain(foldForCompare(PAT_NM))
+                expect(text, `${reportId}: thiếu số bệnh nhân`).toContain(String(PAT_NO))
+                await preview.getByRole('button', { name: 'F10 戻る' }).click()
+                await expect(preview).toBeHidden({ timeout: 10_000 })
+            }
+        } finally {
+            await putChair(original.chair)
         }
         await step()
     })
