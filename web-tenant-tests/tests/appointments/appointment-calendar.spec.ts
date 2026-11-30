@@ -353,7 +353,8 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
         await closeAlert()
 
         const patNo = sd.getByRole('textbox', { name: '患者番号', exact: true })
-        await patNo.fill('9x')
+        // Num_KeyPress: gõ từng phím, chữ bị từ chối.
+        await patNo.pressSequentially('9x')
         await expect(patNo).toHaveValue('9')
         await patNo.fill('99999998')
         await search.click()
