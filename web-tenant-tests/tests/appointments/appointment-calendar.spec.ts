@@ -15,7 +15,7 @@ import { makeStep, skipWithReason } from '../_shared/step'
  *    休診曜日 (mst_iin_1 sun..sat = 1) hoặc event_inf.kyusin_flg = 1 ⇒ nền LavenderBlush; hôm nay Honeydew.
  *  - setMon: 「令和０９年１１月」 — năm 2 chữ số, tháng bỏ số 0, chữ số toàn角.
  *  - F2 設定 không có ngày chọn ⇒ E00021「設定日」; F4/F5 đổi tháng (web bỏ chọn khi đổi tháng — setCalendar ghi đè
- *    mọi ô nên F2 sau đó cũng ra E00021). Double-click ngày 診察日 ⇒ 予約明細 (chưa port ⇒ thông báo 開発中);
+ *    mọi ô nên F2 sau đó cũng ra E00021). Double-click ngày 診察日 ⇒ 予約明細 (frm206002, F10 về lại tháng đó);
  *    double-click ngày 休診 ⇒ không có gì.
  *  - web: apps/web-tenant/src/features/appointments/components/appointment-calendar-page.tsx — ô là
  *    role=gridcell, aria-label = YYYY-MM-DD, aria-selected khi chọn.
@@ -166,7 +166,7 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
         await step()
     })
 
-    test('TC-3 — chọn ngày rồi F2 ⇒ 開発中; double-click 休診日 không mở gì, 診察日 ⇒ 開発中', async () => {
+    test('TC-3 — chọn ngày rồi F2 ⇒ 開発中; double-click 休診日 không mở gì, 診察日 ⇒ 予約明細, F10 về tháng đó', async () => {
         await cell(openDay).click()
         await expect(cell(openDay)).toHaveAttribute('aria-selected', 'true')
         await page.keyboard.press('F2')
@@ -177,9 +177,11 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
         await expect(alert()).toBeHidden()
 
         await cell(openDay).dblclick()
-        await expect(alert()).toContainText('開発中')
-        await closeAlert()
+        await expect(page.getByRole('heading', { name: '予 約 明 細' })).toBeVisible({ timeout: 30_000 })
+        await expect(page).toHaveURL(new RegExp(`/appointments/detail\\?date=${openDay}`))
         await step()
+        await page.keyboard.press('F10')
+        await expect(page.getByText(monthLabel(ty, tm), { exact: true })).toBeVisible({ timeout: 30_000 })
     })
 
     test('TC-4 — F4 về tháng trước ⇒ bỏ chọn, F2 lại ra E00021', async () => {
