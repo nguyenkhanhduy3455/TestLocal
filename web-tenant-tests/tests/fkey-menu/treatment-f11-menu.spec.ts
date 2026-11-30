@@ -65,7 +65,7 @@ test.afterAll(async () => {
  *    `visibility: hidden` until measured -> always waitFor({ state: 'visible' }).
  *  - Menu labels carry their WinForm mnemonic number: '1 メニュー', '9 オプション',
  *    '1 チェック項目設定' (F11_MENU_ITEMS in lib/treatment-entry-shared.ts).
- *  - Submenus open on hover (onMouseEnter); a click TOGGLES, so never dblclick.
+ *  - Submenus open on hover (onMouseEnter); clicking the open parent again keeps it open.
  */
 
 // Kiểm tra element không bị tràn ra ngoài viewport.
@@ -176,7 +176,7 @@ test('F11 選択 menu + 9 オプション submenu hiển thị và không bị c
     await expectNotCutOff(page, rowMenu, 'F11 選択 menu');
 
     // --- 9 オプション submenu ----------------------------------------------
-    // Submenu mở bằng hover (onMouseEnter). Click sẽ TOGGLE -> tuyệt đối không dblclick.
+    // Submenu mở bằng hover (onMouseEnter); click lại mục cha vẫn giữ mở.
     await rowMenu.getByRole('button', { name: '9 オプション' }).hover();
 
     const optionsSubmenu = page.locator('[data-sub="options"] [data-submenu]');
@@ -247,8 +247,7 @@ test.describe('hành vi các mục vừa port', () => {
  *    `fixed` và tự lật lên / kẹp vào viewport bằng useLayoutEffect.
  *      · Submenu = `div[data-submenu]` nằm trong `[data-sub="<key>"]`, để
  *        `visibility: hidden` cho tới khi đo xong ⇒ luôn chờ `toBeVisible()`.
- *      · Submenu mở bằng HOVER (`onMouseEnter`); click là TOGGLE ⇒ tuyệt đối
- *        không dblclick.
+ *      · Submenu mở bằng HOVER (`onMouseEnter`); click lại mục cha vẫn giữ mở.
  *      · Mục 転帰 đang chọn được đánh dấu bằng icon `<Check>` của lucide, tức MỘT
  *        thẻ `<svg>` bên trong `<button>` — các mục khác không có svg nào. Đó là
  *        cách duy nhất đọc được "đang tick ở đâu" (không có aria-checked).
@@ -564,7 +563,7 @@ test.describe('診療入力 menu 選択 — các mục vừa port (frm203002 con
         })
     }
 
-    /** Mở submenu của một mục cha bằng hover (click sẽ TOGGLE). */
+    /** Mở submenu của một mục cha bằng hover. */
     async function openSubmenu(parentLabel: string, key: string): Promise<Locator> {
         await rowMenu.getByRole('button', { name: parentLabel }).hover()
         const sub = submenuOf(key)

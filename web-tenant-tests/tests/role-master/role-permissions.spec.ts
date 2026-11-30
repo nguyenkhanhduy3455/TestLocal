@@ -29,7 +29,7 @@ import {
  * mã/tên) và KHÔNG lưu gì. File này lưu thật:
  *   TC-1 admin tạo role 「E2E物品閲覧」 chỉ có 物品マスタ 利用 → DB đúng 1 quyền.
  *   TC-2 admin sửa role, thêm 病名マスタ 利用 → DB đúng 2 quyền. (F9 hỏi xác nhận vì mọi người giữ role sẽ bị đăng xuất)
- *   TC-3 admin gán role cho user test ở ユーザマスタ (dropdown ロール thay ユーザ) → app_user_role.
+ *   TC-3 admin gán role cho user test ở ユーザマスタ (dropdown ロール thay ユーザ) → user_role.
  *   TC-4..6 user test đăng nhập:
  *     · マスタ登録メニュー: ユーザマスタ / ロールマスタ / 処置マスタ bị khoá, 物品マスタ mở được.
  *     · /masters/trt (không có 利用) → màn 403.
@@ -81,7 +81,7 @@ test.describe("ロールマスタ — tạo/sửa/xoá role và chặn quyền t
     await withDb(async (c) => {
       const user = `(SELECT id FROM ${DB_SCHEMA}.app_user WHERE email = $1 OR user_no = $2)`;
       await c.query(
-        `DELETE FROM ${DB_SCHEMA}.app_user_role WHERE user_id IN ${user}`,
+        `DELETE FROM ${DB_SCHEMA}.user_role WHERE user_id IN ${user}`,
         [USER_EMAIL, USER_NO],
       );
       await c.query(
@@ -92,7 +92,7 @@ test.describe("ロールマスタ — tạo/sửa/xoá role và chặn quyền t
       const names = [ROLE_NAME, ROLE2_NAME];
       const role = `(SELECT id FROM ${DB_SCHEMA}.app_role WHERE code = ANY($1) OR name = ANY($2))`;
       await c.query(
-        `DELETE FROM ${DB_SCHEMA}.app_user_role WHERE role_id IN ${role}`,
+        `DELETE FROM ${DB_SCHEMA}.user_role WHERE role_id IN ${role}`,
         [codes, names],
       );
       await c.query(
@@ -112,7 +112,7 @@ test.describe("ロールマスタ — tạo/sửa/xoá role và chặn quyền t
         [USER_NO, USER_EMAIL, USER_NAME],
       );
       await c.query(
-        `INSERT INTO ${DB_SCHEMA}.app_user_role (user_id, role_id)
+        `INSERT INTO ${DB_SCHEMA}.user_role (user_id, role_id)
                  SELECT $1, id FROM ${DB_SCHEMA}.app_role WHERE code = 'user'`,
         [rows[0]!.id],
       );
@@ -125,7 +125,7 @@ test.describe("ロールマスタ — tạo/sửa/xoá role và chặn quyền t
         `SELECT r.id, COALESCE(array_agg(p.permission_code ORDER BY p.permission_code)
                         FILTER (WHERE p.permission_code IS NOT NULL), '{}') AS perms
                    FROM ${DB_SCHEMA}.app_role r
-                   LEFT JOIN ${DB_SCHEMA}.app_role_permission p ON p.role_id = r.id
+                   LEFT JOIN ${DB_SCHEMA}.role_permission p ON p.role_id = r.id
                   WHERE r.code = $1 GROUP BY r.id`,
         [ROLE_CODE],
       );
@@ -136,7 +136,7 @@ test.describe("ロールマスタ — tạo/sửa/xoá role và chặn quyền t
   async function memberRoleCodes(): Promise<string[]> {
     return withDb(async (c) => {
       const { rows } = await c.query<{ code: string }>(
-        `SELECT r.code FROM ${DB_SCHEMA}.app_user_role ur
+        `SELECT r.code FROM ${DB_SCHEMA}.user_role ur
                    JOIN ${DB_SCHEMA}.app_role r ON r.id = ur.role_id
                    JOIN ${DB_SCHEMA}.app_user u ON u.id = ur.user_id
                   WHERE u.user_no = $1 ORDER BY r.code`,
@@ -342,7 +342,7 @@ test.describe("ロールマスタ — tạo/sửa/xoá role và chặn quyền t
       });
       expect(login.status()).toBe(200);
       const body = await login.json();
-      const data = body.data ?? body;
+      const data = (body.data ?? body).session;
       expect([...data.user.permissions].sort()).toEqual([VIEW_DIS, VIEW_GOODS]);
 
       const headers = { Authorization: `Bearer ${data.accessToken}` };

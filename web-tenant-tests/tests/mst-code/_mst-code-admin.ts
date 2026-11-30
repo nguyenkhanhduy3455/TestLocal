@@ -112,8 +112,8 @@ export interface AdminApi {
 
 async function tenantIdOf(slug: string): Promise<string> {
     return withDb(async (c) => {
-        const r = await c.query<{ id: string }>('SELECT id FROM platform.tenants WHERE slug = $1', [slug])
-        expect(r.rows.length, `không thấy tenant ${slug} trong platform.tenants`).toBe(1)
+        const r = await c.query<{ id: string }>('SELECT id FROM platform.tenant WHERE slug = $1', [slug])
+        expect(r.rows.length, `không thấy tenant ${slug} trong platform.tenant`).toBe(1)
         return r.rows[0]!.id
     })
 }

@@ -79,7 +79,7 @@ import { ADMIN_USER } from '../_shared/test-data'
  * ═══════════════════════════════════════════════════════════════════════════
  *  - `AuditEventTypes.cs:31` — `PasswordChanged = "password_changed"`.
  *  - `TenantChangePasswordHandler.cs` — `actorId: null` là CỐ Ý:
- *    `audit_logs.actor_id` có FK sang `platform.super_admins`, còn đây là
+ *    `audit_logs.actor_id` có FK sang `platform.super_admin`, còn đây là
  *    `app_user` của tenant, nên danh tính đi vào `meta_json.appUserId`.
  *  - meta_json = `{ actorEmail, appUserId, tenantId }`.
  *  - `PasswordRules.MustBeStrongPassword` — tối thiểu 12 ký tự, đủ
@@ -325,7 +325,7 @@ test.describe('監査ログ — パスワード変更 phải để lại dòng t
         const row = firstRow!
 
         // actor_id NULL là CỐ Ý, không phải thiếu dữ liệu: FK của cột này trỏ sang
-        // platform.super_admins, còn người thao tác là app_user của tenant.
+        // platform.super_admin, còn người thao tác là app_user của tenant.
         expect(
             row.actorId,
             `actor_id phải NULL (FK sang super_admins, người thao tác là app_user). Dòng: ${describeRows([row])}`,

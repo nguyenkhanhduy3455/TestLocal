@@ -116,7 +116,7 @@ async function setMaintenance(tenantId: string, on: boolean): Promise<void> {
 }
 
 async function setStatus(tenantId: string, status: string): Promise<void> {
-    await withDb((c) => c.query('UPDATE platform.tenants SET status = $2 WHERE id = $1', [tenantId, status]))
+    await withDb((c) => c.query('UPDATE platform.tenant SET status = $2 WHERE id = $1', [tenantId, status]))
 }
 
 test.describe('web-admin コードマスタ — nhiều tenant: cùng ghi đè, đang bảo trì, đã archive', () => {
@@ -235,7 +235,7 @@ test.describe('web-admin コードマスタ — nhiều tenant: cùng ghi đè, 
         admin = await openAdminApi()
         other = await admin.forTenant(OTHER_SLUG)
         otherStatus = await withDb(async (c) => {
-            const r = await c.query<{ status: string }>('SELECT status FROM platform.tenants WHERE id = $1', [other.tenantId])
+            const r = await c.query<{ status: string }>('SELECT status FROM platform.tenant WHERE id = $1', [other.tenantId])
             return r.rows[0]!.status
         })
         expect(otherStatus, `${OTHER_SLUG} phải đang active`).toBe('active')

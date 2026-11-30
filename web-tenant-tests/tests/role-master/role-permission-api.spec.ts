@@ -77,6 +77,8 @@ function sample(p: OpenApiParam): string {
   const types = Array.isArray(type) ? type : [type];
   if (format === "uuid") return "00000000-0000-0000-0000-000000000001";
   if (format === "date" || /dt$/i.test(p.name)) return "2000-01-01";
+  // /tenant/syoho/pacs/{pacNo} chỉ nhận int:range(1,999): 32767 bị routing trả 404 trước khi tới bước quyền.
+  if (p.name === "pacNo") return "999";
   if (types.includes("integer") || types.includes("number")) return "32767";
   return "e2e-none";
 }

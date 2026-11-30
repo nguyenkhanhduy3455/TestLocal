@@ -36,6 +36,8 @@
  * Mặc định (không đặt gì) khớp docker-compose.infra.yml:
  * ochacom/ochacom_pass@localhost:5432/ochacom-dev + schema t_tenant1.
  */
+import { gzipSync } from 'node:zlib'
+
 import { Client } from 'pg'
 
 const DB_HOST = process.env.TEST_DB_HOST
@@ -1165,11 +1167,16 @@ export async function seedRxSharingViewHistory(
                     r.deleteDate ?? null,
                     r.startDate,
                     r.endDate,
-                    r.pdf ?? MINIMAL_PDF,
+                    // The column holds the GZip of the PDF (PDFHelper.ConvertPdfToBlob); an empty one is a deleted row's.
+                    gzipPdf(r.pdf ?? MINIMAL_PDF),
                 ],
             )
         }
     })
+}
+
+function gzipPdf(pdf: Buffer): Buffer {
+    return pdf.length === 0 ? pdf : gzipSync(pdf)
 }
 
 /** Mọi dòng 閲覧履歴 của bệnh nhân, req_dt giảm dần (đúng thứ tự GetRecords). */

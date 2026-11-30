@@ -296,4 +296,36 @@ export const WRITE_ENDPOINTS: Record<string, WriteRule> = {
     "patients.billing-info",
     "clinic-settings.billing",
   ],
+  // ── Thêm bởi các nhánh 2026-11 (đã đọc RequirePermission của từng endpoint) ──
+  // Danh sách tài khoản theo máy: chỉ cần đăng nhập, gắn với máy (header device-id).
+  "POST /tenant/auth/device-accounts": OPEN.DEVICE,
+  "DELETE /tenant/auth/device-accounts/{userId}": OPEN.DEVICE,
+  // 二段階認証: luồng đăng nhập ẩn danh + tự quản lý của CHÍNH người gọi.
+  "POST /tenant/auth/login/totp": OPEN.SELF,
+  "POST /tenant/auth/login/totp/setup": OPEN.SELF,
+  "POST /tenant/auth/login/totp/confirm": OPEN.SELF,
+  "POST /tenant/auth/totp/setup": OPEN.SELF,
+  "POST /tenant/auth/totp/confirm": OPEN.SELF,
+  "POST /tenant/auth/totp/disable": OPEN.SELF,
+  "POST /tenant/auth/totp/change": OPEN.SELF,
+  "POST /tenant/auth/totp/change/confirm": OPEN.SELF,
+  "POST /tenant/auth/totp/recovery-codes": OPEN.SELF,
+  "POST /tenant/auth/totp/trusted-devices/revoke": OPEN.SELF,
+  "PUT /tenant/security": ["users.manage"],
+  "POST /tenant/user-master/{userNo}/totp/reset": ["users.totp-reset"],
+  // 処方 (kê đơn)
+  "POST /tenant/report/{patNo}/syoho-datasource": ["prescriptions.print"],
+  "POST /tenant/report/{patNo}/drug-info-datasource": ["prescriptions.print"],
+  "PUT /tenant/syoho/rx-records/{patNo}/sync": ["treatments.register"],
+  "PUT /tenant/syoho/pacs/{pacNo}": ["prescriptions.register"],
+  "DELETE /tenant/syoho/pacs/{pacNo}": ["prescriptions.register"],
+  "PUT /tenant/syoho/meds/{trtCd}/{trtSb}": ["prescriptions.register"],
+  "DELETE /tenant/syoho/meds/{trtCd}/{trtSb}": ["prescriptions.register"],
+  // 設定 theo chức năng
+  "PUT /tenant/settings/yoyaku": ["patients.settings"],
+  "PUT /tenant/settings/pat": ["patients.settings"],
+  "PUT /tenant/settings/acc": ["counter-payments.settings"],
+  "PUT /tenant/settings/cct": ["medical-records.settings"],
+  "PUT /tenant/settings/rcp": ["clinic-settings.billing"],
+  "PUT /tenant/settings/inp-legacy": ["treatments.settings"],
 };

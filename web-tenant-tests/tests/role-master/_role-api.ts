@@ -73,9 +73,9 @@ export async function loginApi(email: string): Promise<Session> {
     const wait = Number(res.headers()["retry-after"] ?? 60);
     await new Promise((r) => setTimeout(r, (wait + 1) * 1000));
   }
-  const body = await data<{
-    accessToken: string;
-    user: { permissions: string[] };
+  // /tenant/auth/login trả { step, challengeToken, session }; user test không bật TOTP nên step = done.
+  const { session: body } = await data<{
+    session: { accessToken: string; user: { permissions: string[] } };
   }>(res, `login ${email} (rate-limit?)`);
   const session: Session = {
     ctx,
@@ -217,7 +217,7 @@ export async function purge(
     const nos = users.map((u) => u.userNo);
     const target = `(SELECT id FROM ${DB_SCHEMA}.app_user WHERE email = ANY($1) OR user_no = ANY($2))`;
     await c.query(
-      `DELETE FROM ${DB_SCHEMA}.app_user_role WHERE user_id IN ${target}`,
+      `DELETE FROM ${DB_SCHEMA}.user_role WHERE user_id IN ${target}`,
       [emails, nos],
     );
     await c.query(
@@ -226,7 +226,7 @@ export async function purge(
     );
     const roles = `(SELECT id FROM ${DB_SCHEMA}.app_role WHERE code = ANY($1))`;
     await c.query(
-      `DELETE FROM ${DB_SCHEMA}.app_user_role WHERE role_id IN ${roles}`,
+      `DELETE FROM ${DB_SCHEMA}.user_role WHERE role_id IN ${roles}`,
       [roleCodes],
     );
     await c.query(`DELETE FROM ${DB_SCHEMA}.app_role WHERE code = ANY($1)`, [
@@ -248,7 +248,7 @@ export async function seedUser(
       [user.userNo, user.email, user.name],
     );
     await c.query(
-      `INSERT INTO ${DB_SCHEMA}.app_user_role (user_id, role_id)
+      `INSERT INTO ${DB_SCHEMA}.user_role (user_id, role_id)
              SELECT $1, id FROM ${DB_SCHEMA}.app_role WHERE code = $2`,
       [rows[0]!.id, roleCode],
     );
@@ -258,7 +258,7 @@ export async function seedUser(
 export async function roleCodesOf(userNo: number): Promise<string[]> {
   return withDb(async (c) => {
     const { rows } = await c.query<{ code: string }>(
-      `SELECT r.code FROM ${DB_SCHEMA}.app_user_role ur
+      `SELECT r.code FROM ${DB_SCHEMA}.user_role ur
                JOIN ${DB_SCHEMA}.app_role r ON r.id = ur.role_id
                JOIN ${DB_SCHEMA}.app_user u ON u.id = ur.user_id
               WHERE u.user_no = $1 ORDER BY r.code`,

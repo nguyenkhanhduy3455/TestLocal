@@ -116,7 +116,7 @@ test.describe("Quyền đổi trong lúc đang đăng nhập", () => {
       timeout: 30_000,
     });
     expect(res.status(), `${email} login`).toBe(200);
-    return (body.data ?? body).accessToken;
+    return (body.data ?? body).session.accessToken;
   }
 
   async function signIn(email: string): Promise<Person> {

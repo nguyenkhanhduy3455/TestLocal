@@ -99,7 +99,7 @@ export interface AgentSession {
  * Lấy bearer của phiên `authedPage` từ một request app tự gọi — accessToken chỉ nằm trong RAM
  * (xem auth.ts) nên không có chỗ nào khác để đọc.
  */
-async function captureBearer(page: Page): Promise<string> {
+export async function captureBearer(page: Page): Promise<string> {
     const seen = page.waitForRequest(
         async (r) => /\/api\/tenant\//.test(r.url()) && Boolean((await r.allHeaders())['authorization']),
         { timeout: 60_000 },

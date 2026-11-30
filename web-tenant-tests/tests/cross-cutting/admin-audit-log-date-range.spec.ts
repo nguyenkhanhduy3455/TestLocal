@@ -56,7 +56,7 @@ import { ADMIN_USER } from '../_shared/test-data'
  * ═══════════════════════════════════════════════════════════════════════════
  * `beforeAll` login MỘT lần cho cả file rồi tái dùng token. Không dùng fixture
  * `session.ts` được: fixture đó login vào app TENANT, còn đây cần token
- * super-admin. Tài khoản là cùng một email (`platform.super_admins` chỉ có một
+ * super-admin. Tài khoản là cùng một email (`platform.super_admin` chỉ có một
  * dòng, trùng `ADMIN_USER.email`) nhưng đi qua `/api/admin/auth/login`.
  *
  * ═══════════════════════════════════════════════════════════════════════════
@@ -158,7 +158,7 @@ test.describe('監査ログ (admin) — cửa sổ tra cứu bị chặn ở 90 
         if (!res.ok()) {
             skipReason =
                 `login super-admin trượt (${res.status()}) — ${ADMIN_USER.email} có trong ` +
-                'platform.super_admins không? Hoặc đang dính rate-limit login (Rule 10.1)'
+                'platform.super_admin không? Hoặc đang dính rate-limit login (Rule 10.1)'
             return
         }
 

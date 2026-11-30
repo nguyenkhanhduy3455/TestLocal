@@ -202,7 +202,9 @@ test.describe('parity 診療入力', () => {
     })
 
     // ── A5 lớp Shift (chỉ các phím ở lại màn này) ─────────────────────────────
-    for (const key of ['F2', 'F4', 'F6', 'F9', 'F10', 'F3', 'F5', 'F7', 'F11'] as const) {
+    // Shift+F5 (処方箋) KHÔNG còn ở lại màn này: nó chuyển sang /prescriptions/<patNo>, nên không có
+    // 点数/コード 入力モード切替 để đọc — phần đó do tests/prescriptions/* phụ trách.
+    for (const key of ['F2', 'F4', 'F6', 'F9', 'F10', 'F3', 'F7', 'F11'] as const) {
         const name = `shift-${key.toLowerCase()}`
         test(`case:${name}`, async ({ authedPage: page }) => {
             await openInp(page)

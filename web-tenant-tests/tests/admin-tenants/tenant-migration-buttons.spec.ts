@@ -43,7 +43,7 @@ import { ADMIN_USER } from '../_shared/test-data'
  *    POST /api/admin/tenants (provisioning thật, 1 login API), TRƯỚC khi ghi probe ⇒ chúng
  *    chờ probe như mọi tenant. Spec tính trước từng lần rollout theo RolloutPlanner
  *    (8 tenant ⇒ đợt [5] [1] [còn lại]) và đối chiếu 成功 / スキップ / 全 + badge từng dòng.
- *    afterAll xoá hẳn các tenant tạm (DROP SCHEMA + xoá dòng platform.tenants, cascade).
+ *    afterAll xoá hẳn các tenant tạm (DROP SCHEMA + xoá dòng platform.tenant, cascade).
  *  - Rollout và 更新 áp MỌI migration còn thiếu của build cho tới bản đích,
  *    kể cả migration chưa commit đang nằm trong demo1 — dọn chúng trước khi chạy.
  *  - Probe High có RequiresMaintenance ⇒ tenant ĐÓNG (503) vài giây lúc 更新 / 復元.
@@ -322,7 +322,7 @@ async function removeProbesFromDb(): Promise<void> {
         // A tenant left pointing at a probe goes back to its newest remaining migration.
         const states = await c.query<{ tenant_id: string; slug: string }>(
             `SELECT s.tenant_id, t.slug FROM platform.tenant_migration_state s
-             JOIN platform.tenants t ON t.id = s.tenant_id
+             JOIN platform.tenant t ON t.id = s.tenant_id
              WHERE s.last_migration_id = ANY($1) OR s.error LIKE ANY($2)`,
             [probeIds, probeIds.map((id) => `%${id}%`)],
         )
@@ -437,7 +437,7 @@ async function createExtraTenants(api: APIRequestContext): Promise<void> {
                 withDb(async (c) => {
                     const r = await c.query<{ state: string }>(
                         `SELECT j.state FROM platform.provisioning_jobs j
-                         JOIN platform.tenants t ON t.id = j.tenant_id WHERE t.slug = ANY($1)`,
+                         JOIN platform.tenant t ON t.id = j.tenant_id WHERE t.slug = ANY($1)`,
                         [EXTRA_TENANTS],
                     )
                     return r.rows.map((x) => x.state).sort()
@@ -457,7 +457,7 @@ async function removeExtraTenants(): Promise<void> {
         for (const slug of EXTRA_TENANTS) {
             await c.query(`DROP SCHEMA IF EXISTS "${schemaOf(slug)}" CASCADE`)
         }
-        await c.query('DELETE FROM platform.tenants WHERE slug = ANY($1)', [EXTRA_TENANTS])
+        await c.query('DELETE FROM platform.tenant WHERE slug = ANY($1)', [EXTRA_TENANTS])
     })
 }
 
@@ -650,7 +650,7 @@ test.describe('web-admin /tenants — 更新 / 復元 / 次の段階を実行 / 
         return withDb(async (c) => {
             const r = await c.query<{ slug: string }>(
                 `SELECT t.slug FROM platform.tenant_migration_state s
-                 JOIN platform.tenants t ON t.id = s.tenant_id WHERE s.status = 'held'`,
+                 JOIN platform.tenant t ON t.id = s.tenant_id WHERE s.status = 'held'`,
             )
             return r.rows.map((x) => x.slug)
         })
@@ -820,7 +820,7 @@ test.describe('web-admin /tenants — 更新 / 復元 / 次の段階を実行 / 
             const r = await c.query(
                 `UPDATE platform.tenant_migration_state s
                  SET status = 'ready', error = NULL, last_migration_id = $2, updated_at = now()
-                 FROM platform.tenants t WHERE t.id = s.tenant_id AND t.slug = $1`,
+                 FROM platform.tenant t WHERE t.id = s.tenant_id AND t.slug = $1`,
                 [TENANT.slug, PROBE_LOW],
             )
             await c.query('COMMIT')
@@ -961,7 +961,7 @@ test.describe('web-admin /tenants — 更新 / 復元 / 次の段階を実行 / 
     async function plannedWaves(): Promise<string[][]> {
         const slugs = await withDb(async (c) => {
             const r = await c.query<{ slug: string }>(
-                `SELECT slug FROM platform.tenants
+                `SELECT slug FROM platform.tenant
                  WHERE deleted_at IS NULL AND status IN ('ready_for_setup', 'active', 'suspended', 'archived')`,
             )
             return r.rows.map((x) => x.slug).sort()
@@ -981,7 +981,7 @@ test.describe('web-admin /tenants — 更新 / 復元 / 次の段階を実行 / 
                 [PROBE_HIGH],
             )
             const held = await c.query(
-                `SELECT 1 FROM platform.tenant_migration_state s JOIN platform.tenants t ON t.id = s.tenant_id
+                `SELECT 1 FROM platform.tenant_migration_state s JOIN platform.tenant t ON t.id = s.tenant_id
                  WHERE t.slug = $1 AND s.status = 'held'`,
                 [slug],
             )

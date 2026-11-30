@@ -146,7 +146,7 @@ test.describe('web-admin コードマスタ — tenant theo nhóm và sửa thay
         admin = await openAdminApi()
         otherSlugs = await withDb(async (c) => {
             const r = await c.query<{ slug: string }>(
-                "SELECT slug FROM platform.tenants WHERE slug <> $1 AND status = 'active' ORDER BY slug",
+                "SELECT slug FROM platform.tenant WHERE slug <> $1 AND status = 'active' ORDER BY slug",
                 [TENANT_SLUG],
             )
             return r.rows.map((x) => x.slug)

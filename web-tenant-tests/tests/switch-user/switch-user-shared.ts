@@ -51,7 +51,7 @@ export async function seedUsers(users: SeedUser[]): Promise<void> {
                 [u.userNo, u.email, u.name, admin.rows[0]!.password_hash],
             )
             await c.query(
-                'INSERT INTO app_user_role (user_id, role_id, created_at) VALUES ($1, $2, now())',
+                'INSERT INTO user_role (user_id, role_id, created_at) VALUES ($1, $2, now())',
                 [ins.rows[0]!.id, role.rows[0]!.id],
             )
         }
@@ -70,7 +70,7 @@ export async function deleteUsers(users: SeedUser[]): Promise<void> {
         )
         const ids = rows.map((r) => r.id)
         await c.query('DELETE FROM app_user WHERE id = ANY($1)', [ids])
-        await c.query('DELETE FROM app_user_role_deleted WHERE user_id = ANY($1)', [ids])
+        await c.query('DELETE FROM user_role_deleted WHERE user_id = ANY($1)', [ids])
         await c.query('DELETE FROM user_config_deleted WHERE user_id = ANY($1)', [ids])
         await c.query('DELETE FROM device_user_deleted WHERE user_id = ANY($1)', [ids])
         await c.query('DELETE FROM app_user_deleted WHERE id = ANY($1)', [ids])

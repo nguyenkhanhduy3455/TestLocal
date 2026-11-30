@@ -497,10 +497,12 @@ test.describe('F11 設定 — 診療入力設定 dialog (frm203003)', () => {
         // cho cả phòng khám và cái nào chỉ cho máy này.
         expect(loadedInpSettings.clinic, 'thiếu nhánh `clinic` (5 field phòng khám)').toBeTruthy()
         expect(loadedInpSettings.device, 'thiếu nhánh `device` (25 field máy trạm)').toBeTruthy()
+        // `rxScreenUse` (RXScreenUse của legacy: chọn 処方 điện tử hay 処方箋 giấy) nằm ở nhánh `clinic`
+        // nhưng KHÔNG thuộc frm203003 — chỉ đọc, F9 giữ nguyên giá trị đã lưu — nên không có ô trên dialog.
         expect(
             Object.keys(loadedInpSettings.clinic!).sort(),
-            'nhánh `clinic` phải đúng 5 key toàn phòng khám',
-        ).toEqual([...TENANT_KEYS].sort())
+            'nhánh `clinic` phải đúng 5 key của dialog + `rxScreenUse` chỉ đọc',
+        ).toEqual([...TENANT_KEYS, 'rxScreenUse'].sort())
         expect(
             Object.keys(loadedInpSettings.device!).sort(),
             'nhánh `device` phải đúng 25 key máy trạm',

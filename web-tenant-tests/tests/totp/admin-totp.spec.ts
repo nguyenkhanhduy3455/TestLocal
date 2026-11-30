@@ -41,7 +41,7 @@ const ADMIN_BASE_URL = process.env.TEST_ADMIN_BASE_URL ?? 'https://admin.ochacom
 const SEEDED = { email: 'e2e-admin-totp@example.test', name: 'E2E Admin TOTP' }
 
 async function deleteSeededAdmin(): Promise<void> {
-    await withDb((c) => c.query('DELETE FROM platform.super_admins WHERE email = $1', [SEEDED.email]))
+    await withDb((c) => c.query('DELETE FROM platform.super_admin WHERE email = $1', [SEEDED.email]))
 }
 
 test.describe('web-admin 二段階認証 (TOTP)', () => {
@@ -55,11 +55,11 @@ test.describe('web-admin 二段階認証 (TOTP)', () => {
         await deleteSeededAdmin()
         await withDb(async (c) => {
             const admin = await c.query<{ password_hash: string }>(
-                'SELECT password_hash FROM platform.super_admins WHERE email = $1 AND deleted_at IS NULL',
+                'SELECT password_hash FROM platform.super_admin WHERE email = $1 AND deleted_at IS NULL',
                 [ADMIN_USER.email],
             )
             await c.query(
-                `INSERT INTO platform.super_admins (id, email, display_name, password_hash)
+                `INSERT INTO platform.super_admin (id, email, display_name, password_hash)
                  VALUES ($1, $2, $3, $4)`,
                 [randomUUID(), SEEDED.email, SEEDED.name, admin.rows[0]!.password_hash],
             )
@@ -114,7 +114,7 @@ test.describe('web-admin 二段階認証 (TOTP)', () => {
 
         const row = await withDb((c) =>
             c.query<{ totp_secret_enc: string | null }>(
-                'SELECT totp_secret_enc FROM platform.super_admins WHERE email = $1',
+                'SELECT totp_secret_enc FROM platform.super_admin WHERE email = $1',
                 [SEEDED.email],
             ),
         )

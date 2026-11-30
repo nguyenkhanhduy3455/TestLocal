@@ -114,8 +114,8 @@ test.describe('Nghiệp vụ dùng mã đã tuỳ biến — ghi rồi đọc l�
         await withDb(async (c) => {
             const target = `(SELECT id FROM app_user WHERE display_name = ANY($1))`
             const names = [USER_OK]
-            await c.query(`DELETE FROM app_user_invite_token WHERE user_id IN ${target}`, [names])
-            await c.query(`DELETE FROM app_user_role WHERE user_id IN ${target}`, [names])
+            await c.query(`DELETE FROM user_invite_token WHERE user_id IN ${target}`, [names])
+            await c.query(`DELETE FROM user_role WHERE user_id IN ${target}`, [names])
             await c.query(`DELETE FROM app_user WHERE display_name = ANY($1)`, [names])
             await c.query(`DELETE FROM app_user_deleted WHERE display_name = ANY($1)`, [names]).catch(() => {})
         })

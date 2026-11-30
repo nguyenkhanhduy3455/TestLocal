@@ -87,9 +87,9 @@ import { cells, rows, scroller } from '../_shared/virtual-grid'
  *  - lib/karte-info-share.ts — 4 hàm format ở trên.
  *  - locales/ja.ts — infoShareNoDeleteTarget / infoShareNoSelectTarget /
  *    infoShareDeleteConfirm / infoShareDeleteSucceeded / infoShareInvalidPeriod.
- *  - **検索 CHƯA PORT**: pipeline OQS (YZKsiquc01req/TKKsiquc01req/CIPsiquc01req)
- *    cần máy 資格確認端末. Web chạy đúng checkInputDate rồi hiện
- *    「この機能は開発中です。」 → TC-A11 chốt đúng trạng thái đó, đổi khi port xong.
+ *  - 検索 đã port (SharedMedInfoReq): bệnh nhân KHÔNG có 医療保険/医療扶助 thì
+ *    getReferenceNumberRegistrationInfo trả InsurerNumber rỗng ⇒ không gửi gì, không hiện gì
+ *    (TC-A11). Luồng có bảo hiểm (PDF / lỗi YZKO1001E) nằm ở oqs-mock-flows.spec.ts.
  *
  * ── CÁCH CHẠY ────────────────────────────────────────────────────────────────
  * CHẠY CẢ FILE (`describe.serial`, chung 1 page vì app giới hạn số lần login).
@@ -163,7 +163,6 @@ const MSG = {
     deleteConfirm: '削除してもよろしいですか？',
     deleteSucceeded: '削除が完了しました。',
     invalidPeriod: '開始日付は終了日付より前の日付を指定してください。',
-    underDevelopment: 'この機能は開発中です。',
 } as const
 
 /** Đóng SanteiConfirmDialog 「…を算定しますか？」 (AutoSantei) — nó đè lên mọi dialog. */
@@ -431,12 +430,15 @@ test.describe('Shift+F7 カルテ情報共有 — 電子カルテ情報共有サ
         await page.keyboard.press('F2')
         await expect(tab('特定健診情報')).toHaveAttribute('data-state', 'active')
 
+        // Đi qua được chốt ngày ⇒ request 閲覧要求 được gửi (bệnh nhân 自費 nên kind none), không có E00101.
+        // (body ifId 23 do unit test karte-info-share-dialog.test.tsx chốt — openapi-fetch gửi stream.)
+        const sent = page.waitForResponse((r) => r.url().includes('/tenant/oqs/info-share/'))
         await dialog.getByRole('button', { name: '検索', exact: true }).click()
-        // Đi qua được chốt ngày → tới bước gọi OQS (hiện chưa port).
-        await expectAlertThenOk(MSG.underDevelopment)
+        expect((await (await sent).json()).data).toMatchObject({ kind: 'none' })
+        await expect(alert().getByText(MSG.invalidPeriod)).toHaveCount(0)
     })
 
-    test('TC-A11 — 検索 khoảng hợp lệ → hiện 開発中 (pipeline OQS chưa port)', async () => {
+    test('TC-A11 — 検索 khoảng hợp lệ, bệnh nhân 自費 → không gửi 閲覧要求, không hiện gì', async () => {
         await page.keyboard.press('F1')
         periodBox = boxOf('取得年月')
         const to = reiwaYm(new Date())
@@ -446,8 +448,13 @@ test.describe('Shift+F7 カルテ情報共有 — 電子カルテ情報共有サ
         await expect(periodBox.getByRole('textbox').nth(2)).toHaveValue(to.y)
         await step()
 
+        const sent = page.waitForResponse((r) => r.url().includes('/tenant/oqs/info-share/'))
         await dialog.getByRole('button', { name: '検索', exact: true }).click()
-        await expectAlertThenOk(MSG.underDevelopment)
+        const data = (await (await sent).json()).data
+        expect(data.kind).toBe('none')
+        expect(data.pdfBase64 ?? null, 'không có PDF').toBeNull()
+        await expect(alert()).toHaveCount(0)
+        await expect(previewDialog).toHaveCount(0)
     })
 
     // ── TC-B: cần dữ liệu seed ──────────────────────────────────────────────

@@ -443,11 +443,11 @@ test.describe('ユーザマスタ (frm501002 / frm501003) + ログイン有効�
             // Cả tên lúc tạo lẫn tên người được mời tự sửa ở màn redeem.
             const names = [NEW_USER_NM, REDEEMED_NM]
             await c.query(
-                `DELETE FROM ${DB_SCHEMA}.app_user_invite_token WHERE user_id IN ${target}`,
+                `DELETE FROM ${DB_SCHEMA}.user_invite_token WHERE user_id IN ${target}`,
                 [names],
             )
             await c.query(
-                `DELETE FROM ${DB_SCHEMA}.app_user_role WHERE user_id IN ${target}`,
+                `DELETE FROM ${DB_SCHEMA}.user_role WHERE user_id IN ${target}`,
                 [names],
             )
             const r = await c.query(

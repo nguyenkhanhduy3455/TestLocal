@@ -363,7 +363,7 @@ test.describe('チェックルール登録 — hub frm601001 và 6 cặp 一覧/
             timeout: 10_000,
         })
 
-        // Submenu mở bằng HOVER — click là TOGGLE, tuyệt đối không dblclick.
+        // Submenu mở bằng HOVER (click lại mục cha vẫn giữ mở, không toggle).
         await rowMenu.getByRole('button', { name: MENU_OPTIONS }).hover()
         const sub = page.locator('[data-sub="options"] [data-submenu]')
         await expect(sub, 'submenu 9 オプション không mở ra').toBeVisible({ timeout: 10_000 })
