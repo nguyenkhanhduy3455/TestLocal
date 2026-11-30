@@ -18,7 +18,9 @@ import { cells, header, rows } from '../_shared/virtual-grid'
  *    + 8 dòng Chair: '■' mỗi 10 予約, '□' phần lẻ (Yoyaku.getChairCnt, bỏ res_kbn 2 取消).
  *    休診曜日 (mst_iin_1 sun..sat = 1) hoặc event_inf.kyusin_flg = 1 ⇒ nền LavenderBlush; hôm nay Honeydew.
  *  - setMon: 「令和０９年１１月」 — năm 2 chữ số, tháng bỏ số 0, chữ số toàn角.
- *  - F2 設定 không có ngày chọn ⇒ E00021「設定日」; F4/F5 đổi tháng (web bỏ chọn khi đổi tháng — setCalendar ghi đè
+ *  - F2 設定 không có ngày chọn ⇒ E00021「設定日」; có ngày ⇒ イベント情報登録 (frm206004): イベント日 khoá, con trỏ ở
+ *    休診日; F9 / End / ESC ghi (thêm hoặc sửa event_inf, trim 備考 / ドクター予定) ⇒ I00001, đóng, lịch đọc lại; F10
+ *    đóng không ghi; Enter trong 備考 / ドクター予定 xuống dòng. F4/F5 đổi tháng (web bỏ chọn khi đổi tháng — setCalendar ghi đè
  *    mọi ô nên F2 sau đó cũng ra E00021). Double-click ngày 診察日 ⇒ 予約明細 (frm206002, F10 về lại tháng đó);
  *    double-click ngày 休診 ⇒ không có gì.
  *  - web: apps/web-tenant/src/features/appointments/components/appointment-calendar-page.tsx — ô là
@@ -92,6 +94,8 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
     const prevIndex = targetIndex - 1
     let openDay = ''
     let eventDay = ''
+    let newDay = ''
+    let savedNewEvent: { kyusin_flg: number; bikou: string | null; dr_yotei: string | null } | null = null
     let savedEvent: { kyusin_flg: number; bikou: string | null; dr_yotei: string | null } | null = null
     let savedChiryo: ChiryoRow[] = []
     let startedAt = new Date()
@@ -123,11 +127,16 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
                 if (flags[new Date(Date.UTC(ty, tm - 1, d)).getUTCDay()] === 0) {
                     openDay = iso(ty, tm, d)
                     eventDay = iso(ty, tm, d + 1)
+                    newDay = iso(ty, tm, d + 2)
                     break
                 }
             }
             const ev = await c.query('SELECT kyusin_flg, bikou, dr_yotei FROM event_inf WHERE event_dt = $1', [eventDay])
             savedEvent = ev.rows[0] ?? null
+            savedNewEvent =
+                (await c.query('SELECT kyusin_flg, bikou, dr_yotei FROM event_inf WHERE event_dt = $1', [newDay])).rows[0] ??
+                null
+            await c.query('DELETE FROM event_inf WHERE event_dt = $1', [newDay])
             await c.query(
                 `INSERT INTO event_inf (event_dt, kyusin_flg, bikou) VALUES ($1, 1, 'e2e')
                  ON CONFLICT (event_dt) DO UPDATE SET kyusin_flg = 1, bikou = 'e2e'`,
@@ -183,6 +192,16 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
         await withDb(async (c) => {
             await c.query('DELETE FROM yoyaku WHERE pat_no = $1', [PAT_NO])
             await c.query('DELETE FROM yoyaku_deleted WHERE pat_no = $1', [PAT_NO]).catch(() => {})
+            await c.query('DELETE FROM event_inf WHERE event_dt = $1', [newDay])
+            if (savedNewEvent) {
+                await c.query('INSERT INTO event_inf (event_dt, kyusin_flg, bikou, dr_yotei) VALUES ($1, $2, $3, $4)', [
+                    newDay,
+                    savedNewEvent.kyusin_flg,
+                    savedNewEvent.bikou,
+                    savedNewEvent.dr_yotei,
+                ])
+            }
+            await c.query('DELETE FROM event_inf_deleted WHERE event_dt = $1', [newDay]).catch(() => {})
             if (savedEvent) {
                 await c.query('UPDATE event_inf SET kyusin_flg = $2, bikou = $3, dr_yotei = $4 WHERE event_dt = $1', [
                     eventDay,
@@ -228,12 +247,9 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
         await step()
     })
 
-    test('TC-3 — chọn ngày rồi F2 ⇒ 開発中; double-click 休診日 không mở gì, 診察日 ⇒ 予約明細, F10 về tháng đó', async () => {
+    test('TC-3 — double-click 休診日 không mở gì, 診察日 ⇒ 予約明細, F10 về tháng đó', async () => {
         await cell(openDay).click()
         await expect(cell(openDay)).toHaveAttribute('aria-selected', 'true')
-        await page.keyboard.press('F2')
-        await expect(alert()).toContainText('開発中')
-        await closeAlert()
 
         await cell(eventDay).dblclick()
         await expect(alert()).toBeHidden()
@@ -244,6 +260,75 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
         await step()
         await page.keyboard.press('F10')
         await expect(page.getByText(monthLabel(ty, tm), { exact: true })).toBeVisible({ timeout: 30_000 })
+    })
+
+    test('TC-3b — F2 イベント情報登録: thêm ngày mới bằng ESC, sửa ngày có sẵn bằng F9, F10 không ghi', async () => {
+        const ed = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'イベント情報登録', exact: true }) })
+        const kyusin = ed.getByRole('checkbox', { name: '休診日' })
+        const bikou = ed.getByRole('textbox', { name: '備考' })
+        const drYotei = ed.getByRole('textbox', { name: 'ドクター予定' })
+        const readEvent = (day: string) =>
+            withDb(
+                async (c) =>
+                    (
+                        await c.query<{ kyusin_flg: number; bikou: string; dr_yotei: string }>(
+                            'SELECT kyusin_flg, bikou, dr_yotei FROM event_inf WHERE event_dt = $1',
+                            [day],
+                        )
+                    ).rows[0] ?? null,
+            )
+
+        // Ngày chưa có event_inf ⇒ form trống, イベント日 khoá, con trỏ ở 休診日.
+        await cell(newDay).click()
+        await page.keyboard.press('F2')
+        await expect(ed).toBeVisible()
+        await expect(kyusin).toBeFocused()
+        await expect(kyusin).not.toBeChecked()
+        await expect(bikou).toHaveValue('')
+        await expect(ed.locator('input:disabled').first()).toBeVisible()
+
+        await page.keyboard.press('Space')
+        await expect(kyusin).toBeChecked()
+        await page.keyboard.press('Enter')
+        await expect(bikou).toBeFocused()
+        await page.keyboard.type(' 午前のみ')
+        await page.keyboard.press('Enter')
+        await page.keyboard.type('午後休診 ')
+        await expect(bikou).toHaveValue(' 午前のみ\n午後休診 ')
+        await drYotei.fill('学会')
+        await captureFixedUi(page, 'event-info-dialog')
+        await step()
+
+        // ESC = 登録 (formBase_KeyDown).
+        await page.keyboard.press('Escape')
+        await expect(alert()).toContainText(MSG.I00001())
+        await closeAlert()
+        await expect(ed).toBeHidden()
+        expect(await readEvent(newDay)).toEqual({ kyusin_flg: 1, bikou: '午前のみ\n午後休診', dr_yotei: '学会' })
+        await expect(cell(newDay)).toContainText('予定あり')
+        await expect(cell(newDay)).toHaveClass(/bg-\[#fff0f5\]|bg-\[#0078d7\]/)
+
+        // Ngày đã có (seed kyusin 1, 'e2e') ⇒ hiện sẵn; F10 không ghi.
+        await cell(eventDay).click()
+        await page.keyboard.press('F2')
+        await expect(kyusin).toBeChecked()
+        await expect(bikou).toHaveValue('e2e')
+        await kyusin.click()
+        await page.keyboard.press('F10')
+        await expect(ed).toBeHidden()
+        expect((await readEvent(eventDay))?.kyusin_flg).toBe(1)
+
+        // Mở lại, bỏ 休診日 rồi F9 ⇒ sửa dòng có sẵn.
+        await page.keyboard.press('F2')
+        await expect(kyusin).toBeChecked()
+        await kyusin.click()
+        await bikou.fill('e2e更新')
+        await page.keyboard.press('F9')
+        await expect(alert()).toContainText(MSG.I00001())
+        await closeAlert()
+        await expect(ed).toBeHidden()
+        expect(await readEvent(eventDay)).toMatchObject({ kyusin_flg: 0, bikou: 'e2e更新' })
+        await expect(cell(eventDay)).not.toHaveClass(/bg-\[#fff0f5\]/)
     })
 
     test('TC-4 — F4 về tháng trước ⇒ bỏ chọn, F2 lại ra E00021', async () => {
