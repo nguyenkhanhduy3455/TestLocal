@@ -1451,4 +1451,62 @@ test.describe('client sort — dialog grid + list màn hình', () => {
 
     await closeAllDialogs()
   })
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 患者検索 (frm902001) — mở từ 予約登録 (予約明細 → kéo chọn ô trống → link 患者番号)
+  // ═══════════════════════════════════════════════════════════════════════════
+  test('患者検索 — 5 cột sort được; 氏名 theo knSort; 検索 lại thì mất sort', async () => {
+    test.setTimeout(180_000)
+    // Một thứ Hai ~10 tuần tới (JST) — ngày khám bình thường, lưới chưa có 予約.
+    const jst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo' }).format(new Date())
+    const d = new Date(`${jst}T00:00:00Z`)
+    d.setUTCDate(d.getUTCDate() + 70 + ((8 - d.getUTCDay()) % 7))
+    const day = d.toISOString().slice(0, 10)
+
+    await page.goto(`/appointments/detail?date=${day}`, { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('heading', { name: '予 約 明 細' })).toBeVisible({ timeout: 30_000 })
+    const cell = page.getByRole('row', { name: `${day} Chair1`, exact: true }).getByRole('gridcell').nth(4)
+    await cell.click()
+    const register = page
+      .getByRole('dialog')
+      .filter({ has: page.getByRole('heading', { name: '予約登録', exact: true }) })
+    await expect(register).toBeVisible({ timeout: 15_000 })
+    await register.getByRole('button', { name: '患者番号', exact: true }).click()
+
+    const sd = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: '患者検索', exact: true }) })
+    await expect(sd).toBeVisible({ timeout: 15_000 })
+    const searched = page.waitForResponse((r) => r.url().includes('/tenant/reception/patient-search'))
+    await sd.getByRole('button', { name: '検索', exact: true }).click()
+    const hits = ((await (await searched).json()) as { data: { patNo: number; knSort: number }[] }).data
+    await expect(cells(sd, 'patNo').first()).toBeVisible({ timeout: 15_000 })
+    await expectNoSortGlyph(sd, '患者検索')
+    await step()
+
+    if (await enoughRows(sd, 'patNo', '患者検索')) {
+      await checkColumn(sd, { name: '患者検索', label: '患者番号', colId: 'patNo', kind: 'numeric' })
+      await checkColumn(sd, { name: '患者検索', label: '性別', colId: 'sex', kind: 'text' })
+      // 生年月日 là chuỗi 和暦 getSearchPatInf dựng sẵn ⇒ sort theo CHÍNH chuỗi hiển thị.
+      await checkColumn(sd, { name: '患者検索', label: '生年月日', colId: 'birthDt', kind: 'text' })
+      await checkColumn(sd, { name: '患者検索', label: '電話／携帯番号', colId: 'tel', kind: 'text' })
+
+      // 氏名 sort theo knSort (không hiện ra) ⇒ so 患者番号 các dòng đầu với response xếp theo knSort.
+      const nm = header(sd, '氏名')
+      await nm.click()
+      await expect(nm).toHaveAttribute('aria-sort', 'ascending')
+      await scroller(sd).evaluate((el) => (el.scrollTop = 0))
+      const expected = [...hits].sort((a, b) => a.knSort - b.knSort).map((h) => String(h.patNo))
+      const shown = (await colValues(sd, 'patNo')).map((v) => v.trim())
+      expect(shown.length).toBeGreaterThan(1)
+      expect(shown).toEqual(expected.slice(0, shown.length))
+      await step()
+
+      // getViewData gán lại DataSource ⇒ mất sort.
+      const again = page.waitForResponse((r) => r.url().includes('/tenant/reception/patient-search'))
+      await sd.getByRole('button', { name: '検索', exact: true }).click()
+      await again
+      await expect(nm).toHaveAttribute('aria-sort', 'none')
+      await expectNoSortGlyph(sd, '患者検索 sau 検索 lại')
+    }
+    await closeAllDialogs()
+  })
 })
