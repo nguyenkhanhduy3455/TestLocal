@@ -1,10 +1,14 @@
 import { type Locator, type Page } from '@playwright/test'
 
 import { captureFixedUi } from '../_shared/capture'
+import { execSync } from 'node:child_process'
+
 import { dbEnabled, withDb } from '../_shared/db'
 import { MSG } from '../_shared/msgtbl'
 import { expect, releaseSharedPage, test } from '../_shared/session'
 import { makeStep, skipWithReason } from '../_shared/step'
+import { createTestPatient, dropTestPatient } from '../_shared/test-patient'
+import { cells, header, rows } from '../_shared/virtual-grid'
 
 /**
  * 予約一覧 (frm206001) — lịch tháng 42 ô ở /appointments. Nhánh feat/yoyaku-list, commit 216508eb4.
@@ -20,8 +24,15 @@ import { makeStep, skipWithReason } from '../_shared/step'
  *  - web: apps/web-tenant/src/features/appointments/components/appointment-calendar-page.tsx — ô là
  *    role=gridcell, aria-label = YYYY-MM-DD, aria-selected khi chọn.
  *
- * GHI: 13 dòng yoyaku pat_no 990211 + 1 dòng event_inf ở tháng (hôm nay + 12 tháng, giờ Nhật); afterAll xoá cả
- * bảng _deleted, trả event_inf ngày đó về như cũ. Cần TEST_DB=1. Login: authedPage.
+ *  - F1 予約患者検索 (frm206005 + Yoyaku.getYoyakuList): lọc 患者番号 (khớp đúng) / カナ (đầu chuỗi pat_kn của
+ *    insurance), không tick 過去 ⇒ chỉ st_dt >= hôm nay; KHÔNG bỏ 取消. Rỗng ⇒ E00003; F9 lưới rỗng ⇒ E00007.
+ *    Chọn dòng ⇒ 予約明細 ngày đó, cuộn tới giờ đó (URL ?hour=); F10 của 予約明細 về 予約一覧.
+ *  - F7 治療予定登録 (frm206006): 追加/更新/削除/↑↓, F9 ghi lại cả bảng chiryo (sort 1..n). F9 lưới rỗng ⇒
+ *    E00001「治療情報」; 治療予定 trống ⇒ E00001「治療予定」; 色番号 9 ⇒ E00002「色番号」; F10 sau khi sửa ⇒ Q00004.
+ *
+ * GHI: bệnh nhân 990211 (clone, pat_kn ﾖﾔｸｹﾝｻｸ) + 13 dòng yoyaku ở tháng (hôm nay + 12 tháng, giờ Nhật) + 1 dòng
+ * yoyaku năm 2020 + 1 dòng event_inf; bảng chiryo bị ghi đè ở TC-6. afterAll xoá bệnh nhân + bảng _deleted, trả
+ * event_inf và chiryo về như cũ, xoá cache Redis chiryo. Cần TEST_DB=1. Login: authedPage.
  *   TEST_DB=1 npx playwright test tests/appointments/appointment-calendar.spec.ts
  */
 
@@ -30,6 +41,27 @@ test.describe.configure({ mode: 'serial', timeout: 180_000 })
 skipWithReason(!dbEnabled, 'Cần TEST_DB=1 để seed yoyaku / event_inf')
 
 const PAT_NO = 990211
+const PAT_KANA = 'ﾖﾔｸｹﾝｻｸ'
+const PAT_NM = 'E2E　予約検索'
+const REDIS_CONTAINER = process.env.TEST_REDIS_CONTAINER ?? 'ochacom_cache'
+const REDIS_PASS = process.env.TEST_REDIS_PASSWORD ?? 'ochacom_redis_pass'
+
+/** GetChiryoHandler cache ~5 phút: ghi chiryo bằng SQL xong phải xoá thì API mới đọc lại. */
+function flushChiryoCache(): void {
+    const redis = `docker exec -i ${REDIS_CONTAINER} redis-cli -a ${REDIS_PASS} --no-auth-warning`
+    execSync(`${redis} --scan --pattern 'tenant:*:cache:chiryo' | xargs -r ${redis} DEL`, { stdio: 'pipe' })
+}
+
+type ChiryoRow = {
+    id: string
+    sort: number
+    tplan: string
+    color: number
+    created_at: Date
+    created_by: string | null
+    updated_at: Date
+    updated_by: string | null
+}
 const MONTHS_AHEAD = 12
 const COUNT_ON_DAY = 12
 
@@ -61,6 +93,8 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
     let openDay = ''
     let eventDay = ''
     let savedEvent: { kyusin_flg: number; bikou: string | null; dr_yotei: string | null } | null = null
+    let savedChiryo: ChiryoRow[] = []
+    let startedAt = new Date()
 
     const cell = (date: string): Locator => page.getByRole('gridcell', { name: date, exact: true })
     const alert = (): Locator => page.getByRole('alertdialog').first()
@@ -72,7 +106,11 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
     test.beforeAll(async ({ authedPage }) => {
         page = authedPage
         step = makeStep(page)
+        startedAt = new Date()
+        await createTestPatient(iso(now.y, now.m, 1), { patNo: PAT_NO })
         await withDb(async (c) => {
+            await c.query('UPDATE insurance SET pat_kn = $2 WHERE pat_no = $1', [PAT_NO, PAT_KANA])
+            savedChiryo = (await c.query<ChiryoRow>('SELECT * FROM chiryo ORDER BY sort')).rows
             const flags = (
                 await c.query<{ f: number[] }>(
                     `SELECT ARRAY[COALESCE(sun,0), COALESCE(mon,0), COALESCE(tue,0), COALESCE(wed,0),
@@ -99,11 +137,11 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
             // (ux_yoyaku: st_dt, ed_dt, chair là duy nhất).
             for (let i = 0; i < COUNT_ON_DAY; i++) {
                 await c.query(
-                    `INSERT INTO yoyaku (st_dt, ed_dt, chair, pat_no, res_kbn, res_sts)
+                    `INSERT INTO yoyaku (st_dt, ed_dt, chair, pat_no, pat_nm, tplan, res_kbn, res_sts)
                      VALUES (($1::date + interval '8 hours' + make_interval(mins => $3 * 5)) AT TIME ZONE 'Asia/Tokyo',
                              ($1::date + interval '8 hours 30 minutes' + make_interval(mins => $3 * 5))
-                                 AT TIME ZONE 'Asia/Tokyo', 1, $2, 0, 10)`,
-                    [openDay, PAT_NO, i],
+                                 AT TIME ZONE 'Asia/Tokyo', 1, $2, $4, 'E2E治療', 0, 10)`,
+                    [openDay, PAT_NO, i, PAT_NM],
                 )
             }
             // 取消 (res_kbn 2) trên Chair 2 — không được đếm.
@@ -113,11 +151,35 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
                          ($1::date + interval '10 hours 30 minutes') AT TIME ZONE 'Asia/Tokyo', 2, $2, 2, 11)`,
                 [openDay, PAT_NO],
             )
+            // Một 予約 quá khứ — chỉ hiện khi tick 過去の予約も検索する.
+            await c.query(
+                `INSERT INTO yoyaku (st_dt, ed_dt, chair, pat_no, pat_nm, res_kbn, res_sts)
+                 VALUES (TIMESTAMP '2020-06-01 09:00' AT TIME ZONE 'Asia/Tokyo',
+                         TIMESTAMP '2020-06-01 09:30' AT TIME ZONE 'Asia/Tokyo', 1, $1, $2, 0, 10)`,
+                [PAT_NO, PAT_NM],
+            )
         })
     })
 
     test.afterAll(async () => {
         await releaseSharedPage(page)
+        await withDb(async (c) => {
+            await c.query('DELETE FROM chiryo')
+            for (const r of savedChiryo) {
+                await c.query(
+                    `INSERT INTO chiryo (id, sort, tplan, color, created_at, created_by, updated_at, updated_by)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+                    [r.id, r.sort, r.tplan, r.color, r.created_at, r.created_by, r.updated_at, r.updated_by],
+                )
+            }
+            await c.query('DELETE FROM chiryo_deleted WHERE deleted_at >= $1', [startedAt])
+        }).catch(() => {})
+        try {
+            flushChiryoCache()
+        } catch {
+            // Redis không chạy ⇒ cũng không có cache cũ để xoá.
+        }
+        await dropTestPatient(PAT_NO).catch(() => {})
         await withDb(async (c) => {
             await c.query('DELETE FROM yoyaku WHERE pat_no = $1', [PAT_NO])
             await c.query('DELETE FROM yoyaku_deleted WHERE pat_no = $1', [PAT_NO]).catch(() => {})
@@ -192,5 +254,166 @@ test.describe('予約一覧 — lịch tháng (frm206001)', () => {
         await page.keyboard.press('F2')
         await expect(alert()).toContainText(MSG.E00021('設定日'))
         await closeAlert()
+    })
+
+    test('TC-5 — F1 予約患者検索: E00007 / E00003, lọc 患者番号 + 過去, lọc カナ, sort, chọn ⇒ 予約明細 tới giờ đó', async () => {
+        await page.keyboard.press('F1')
+        const sd = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: '予約患者検索', exact: true }) })
+        await expect(sd).toBeVisible()
+        const search = sd.getByRole('button', { name: '検索', exact: true })
+        await expect(search).toBeFocused()
+
+        await page.keyboard.press('F9')
+        await expect(alert()).toContainText(MSG.E00007())
+        await closeAlert()
+
+        const patNo = sd.getByRole('textbox', { name: '患者番号', exact: true })
+        await patNo.fill('9x')
+        await expect(patNo).toHaveValue('9')
+        await patNo.fill('99999998')
+        await search.click()
+        await expect(alert()).toContainText(MSG.E00003())
+        await closeAlert()
+
+        // 12 予約 + 1 取消 (getYoyakuList không bỏ 取消), không có dòng 2020.
+        await patNo.fill(String(PAT_NO))
+        await search.click()
+        await expect(rows(sd)).toHaveCount(13)
+        await expect(cells(sd, 'patNm').first()).toHaveText(PAT_NM)
+        await expect(cells(sd, 'tplan').first()).toHaveText('E2E治療')
+        await expect(cells(sd, 'reservation').first()).toHaveText(
+            `令${String(ty - 2018).padStart(2, '0')}年${openDay.slice(5, 7)}月${openDay.slice(8, 10)}日`,
+        )
+        await expect(cells(sd, 'hour').first()).toHaveText('08:00')
+        await expect(cells(sd, 'hour').last()).toHaveText('10:00')
+
+        await sd.getByRole('checkbox', { name: '過去の予約も検索する' }).click()
+        await search.click()
+        await expect(rows(sd)).toHaveCount(14)
+        await expect(cells(sd, 'reservation').first()).toHaveText('令02年06月01日')
+        await step()
+
+        // 予約時間 sort được; 検索 lại ⇒ mất sort.
+        const hour = header(sd, '予約時間')
+        await hour.click()
+        await hour.click()
+        await expect(hour).toHaveAttribute('aria-sort', 'descending')
+        await expect(cells(sd, 'hour').first()).toHaveText('10:00')
+        await search.click()
+        await expect(hour).toHaveAttribute('aria-sort', 'none')
+
+        // Chỉ カナ ⇒ đúng bệnh nhân seed.
+        await patNo.fill('')
+        await sd.getByRole('textbox', { name: '氏名（カナ）' }).fill(PAT_KANA)
+        await search.click()
+        await expect(rows(sd)).toHaveCount(14)
+        expect(new Set(await cells(sd, 'patNo').allTextContents())).toEqual(new Set([String(PAT_NO)]))
+        await captureFixedUi(page, 'appointment-reservation-search')
+
+        // Dòng 10:00 (cuối) ⇒ Enter ⇒ 予約明細 ngày openDay, hour=10.
+        await cells(sd, 'hour').last().click()
+        await page.keyboard.press('Enter')
+        await expect(page.getByRole('heading', { name: '予 約 明 細' })).toBeVisible({ timeout: 30_000 })
+        await expect(page).toHaveURL(new RegExp(`/appointments/detail\\?date=${openDay}&hour=10`))
+        await step()
+        await page.keyboard.press('F10')
+        await expect(page.getByText(monthLabel(ty, tm), { exact: true })).toBeVisible({ timeout: 30_000 })
+    })
+
+    test('TC-6 — F7 治療予定登録: kiểm lỗi, 追加/更新/↑↓/削除, F10 Q00004, F9 ghi chiryo theo thứ tự', async () => {
+        await withDb((c) => c.query('DELETE FROM chiryo'))
+        flushChiryoCache()
+
+        await page.keyboard.press('F7')
+        const td = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: '治療予定登録', exact: true }) })
+        await expect(td).toBeVisible()
+        const tplan = td.getByRole('textbox', { name: '治療予定', exact: true })
+        const color = td.getByRole('textbox', { name: '色番号', exact: true })
+        const add = td.getByRole('button', { name: /^(追加|更新)$/ })
+        await expect(tplan).toBeFocused()
+
+        await page.keyboard.press('F9')
+        await expect(alert()).toContainText(MSG.E00001('治療情報'))
+        await closeAlert()
+
+        await add.click()
+        await expect(alert()).toContainText(MSG.E00001('治療予定'))
+        await closeAlert()
+        await expect(tplan).toBeFocused()
+
+        await tplan.fill('E2E-A')
+        await color.fill('9')
+        await add.click()
+        await expect(alert()).toContainText(MSG.E00002('色番号'))
+        await closeAlert()
+        await expect(color).toBeFocused()
+
+        // 色見本 3 ⇒ 色番号 3; 色番号 trống ⇒ 0.
+        await td.getByRole('button', { name: '色見本3' }).click()
+        await expect(color).toHaveValue('3')
+        await add.click()
+        await expect(tplan).toHaveValue('')
+        await tplan.fill('E2E-B')
+        await add.click()
+        await tplan.fill('E2E-C')
+        await color.fill('8')
+        await add.click()
+        await expect(rows(td)).toHaveCount(3)
+        await expect(cells(td, 'tplan')).toHaveText(['E2E-A', 'E2E-B', 'E2E-C'])
+        await expect(cells(td, 'color')).toHaveText(['3', '0', '8'])
+
+        // Double-click dòng B ⇒ 更新, sửa thành B2 màu 5.
+        await cells(td, 'tplan').nth(1).dblclick()
+        await expect(tplan).toHaveValue('E2E-B')
+        await expect(color).toHaveValue('0')
+        await expect(add).toHaveText('更新')
+        await tplan.fill('E2E-B2')
+        await color.fill('5')
+        await add.click()
+        await expect(add).toHaveText('追加')
+        await expect(cells(td, 'tplan')).toHaveText(['E2E-A', 'E2E-B2', 'E2E-C'])
+
+        // Chọn C rồi ↑ ⇒ A, C, B2.
+        await cells(td, 'tplan').nth(2).click()
+        await td.getByRole('button', { name: '上へ' }).click()
+        await expect(cells(td, 'tplan')).toHaveText(['E2E-A', 'E2E-C', 'E2E-B2'])
+
+        // Chọn A rồi 削除 ⇒ Q00006, OK ⇒ C, B2.
+        await cells(td, 'tplan').first().click()
+        await td.getByRole('button', { name: '削除', exact: true }).click()
+        await expect(alert()).toContainText('選択されている行（E2E-A）を削除します。よろしいですか？')
+        await alert().getByRole('button', { name: 'OK' }).click()
+        await expect(cells(td, 'tplan')).toHaveText(['E2E-C', 'E2E-B2'])
+        await captureFixedUi(page, 'tplan-master-dialog')
+        await step()
+
+        // F10 sau khi sửa ⇒ Q00004, キャンセル ⇒ ở lại.
+        await page.keyboard.press('F10')
+        await expect(alert()).toContainText(MSG.Q00004('登録せずに'))
+        await alert().getByRole('button', { name: 'キャンセル' }).click()
+        await expect(td).toBeVisible()
+
+        await page.keyboard.press('F9')
+        await expect(alert()).toContainText('登録してよろしいですか？')
+        await alert().getByRole('button', { name: 'OK' }).click()
+        await expect(alert()).toContainText(MSG.I00001())
+        await closeAlert()
+        await expect(td).toBeHidden()
+
+        const saved = await withDb(
+            async (c) =>
+                (await c.query<{ sort: number; tplan: string; color: number }>('SELECT sort, tplan, color FROM chiryo ORDER BY sort'))
+                    .rows,
+        )
+        expect(saved).toEqual([
+            { sort: 1, tplan: 'E2E-C', color: 8 },
+            { sort: 2, tplan: 'E2E-B2', color: 5 },
+        ])
+
+        // Mở lại ⇒ đọc lại master vừa ghi (cache đã bị xoá sau khi lưu); F10 không sửa gì ⇒ đóng luôn.
+        await page.keyboard.press('F7')
+        await expect(cells(td, 'tplan')).toHaveText(['E2E-C', 'E2E-B2'])
+        await page.keyboard.press('F10')
+        await expect(td).toBeHidden()
     })
 })
