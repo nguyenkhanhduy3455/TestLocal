@@ -9,8 +9,8 @@ import { cells, rows } from '../_shared/virtual-grid'
 
 /**
  * 経理入力一覧 (NIKEI frm207006, 日計データ F6) + 弥生会計対応テーブル (frm207009, 日計表 F7)
- * + 来患一覧 / 自費患者一覧 (frm207007, 日計データ F2 / 月計データ F8).
- * Nhánh feat/daily-ledger, commit e50af2534 + bdae1de99.
+ * + 来患一覧 / 自費患者一覧 (frm207007, 日計データ F2 / 月計データ F8) + 月計データ theo ngày (frm207008, F7).
+ * Nhánh feat/daily-ledger, commit e50af2534 + bdae1de99 + e1f3e75c2.
  *
  * FACT bám theo source:
  *  - frm207001.editAccData → NIKEI_ACC chỉ gồm dòng km_cd ≥ 60; NikeiAcc.getNikeiAcc ORDER BY km_cd;
@@ -22,6 +22,8 @@ import { cells, rows } from '../_shared/virtual-grid'
  *    預り金 (km 85) của bệnh nhân gán cho dòng 会計 đầu tiên (getDepList) ⇒ 入金額 cộng thêm, 備考 預り金充当;
  *    trả thiếu ⇒ 未収金発生; dòng 合計 không header: 患者番号 = số dòng, 氏名 = 人. F2 経理 → 経理入力一覧 → F10
  *    về 日計データ (history WinForm).
+ *  - frm207008.editDspData: 1 dòng / ngày (N日); 保険 gồm cả 預り金 85; 自費 cộng thuế; 経理 không cộng tiền nhưng
+ *    vẫn đếm 総人数; 自費入金額 không có dấu phẩy (WINFORM-BUG: CellFormatting ghi nhầm "r_rece").
  *
  * GHI: bệnh nhân 990223 + 5 dòng acc_dat hôm nay (giờ Nhật). afterAll xoá. Cần TEST_DB=1.
  *   TEST_DB=1 npx playwright test tests/daily-ledger/daily-ledger-lists.spec.ts --workers=1
@@ -211,6 +213,35 @@ test.describe('経理入力一覧 / 弥生会計対応テーブル (frm207006 / 
 
         await page.keyboard.press('F10')
         await expect(fkey('F8 自費一覧')).toBeVisible({ timeout: 30_000 })
+        await page.keyboard.press('F10')
+        await expect(page.getByRole('button', { name: '月　　計　　表' })).toBeVisible({ timeout: 30_000 })
+        await step()
+    })
+
+    test('TC-5 — 月計データ F7: 1 dòng / ngày, dòng hôm nay khớp seed', async () => {
+        await page.getByRole('button', { name: '月　　計　　表' }).click()
+        await expect(fkey('F7 月計データ')).toBeVisible({ timeout: 30_000 })
+        await page.keyboard.press('F7')
+        await expect(page.getByRole('heading', { name: '月計データ' })).toBeVisible({ timeout: 30_000 })
+
+        const daysInMonth = new Date(Date.UTC(today.y, today.m, 0)).getUTCDate()
+        await expect(rows(page)).toHaveCount(daysInMonth)
+        const i = today.d - 1
+        await expect(cell(page, i, 'day')).toHaveText(`${today.d}日`)
+        await expect(cell(page, i, 'cnt')).toHaveText('1')
+        await expect(cell(page, i, 'score')).toHaveText('0')
+        await expect(cell(page, i, 'claim')).toHaveText('1,000')
+        // 社保 1,000 + 預り金 500.
+        await expect(cell(page, i, 'rece')).toHaveText('1,500')
+        await expect(cell(page, i, 'jCnt')).toHaveText('1')
+        await expect(cell(page, i, 'jClaim')).toHaveText('3,300')
+        await expect(cell(page, i, 'jRece')).toHaveText('1000')
+        await expect(cell(page, i, 'bTotalRece')).toHaveText('0')
+        await expect(cell(page, i, 'totalRece')).toHaveText('2,500')
+        await captureFixedUi(page, 'daily-ledger-monthly')
+
+        await page.keyboard.press('F10')
+        await expect(fkey('F7 月計データ')).toBeVisible({ timeout: 30_000 })
         await page.keyboard.press('F10')
         await expect(page.getByRole('button', { name: '月　　計　　表' })).toBeVisible({ timeout: 30_000 })
         await step()
