@@ -8,8 +8,9 @@ import { createTestPatient, dropTestPatient } from '../_shared/test-patient'
 import { cells, rows } from '../_shared/virtual-grid'
 
 /**
- * 経理入力一覧 (NIKEI frm207006, 日計データ F6) + 弥生会計対応テーブル (frm207009, 日計表 F7).
- * Nhánh feat/daily-ledger, commit e50af2534.
+ * 経理入力一覧 (NIKEI frm207006, 日計データ F6) + 弥生会計対応テーブル (frm207009, 日計表 F7)
+ * + 来患一覧 / 自費患者一覧 (frm207007, 日計データ F2 / 月計データ F8).
+ * Nhánh feat/daily-ledger, commit e50af2534 + bdae1de99.
  *
  * FACT bám theo source:
  *  - frm207001.editAccData → NIKEI_ACC chỉ gồm dòng km_cd ≥ 60; NikeiAcc.getNikeiAcc ORDER BY km_cd;
@@ -17,8 +18,12 @@ import { cells, rows } from '../_shared/virtual-grid'
  *    区分 = CODMST 17 theo rece_kbn; 金額 N0.
  *  - frm207009: lưới trái 入金 = IINMST4 km_kbn (1,3), phải 出金 = km_kbn 2, INNER JOIN IINMST6, theo km_kbn, km_cd.
  *  - F10 của cả hai quay về màn trước (日計データ / 日計表).
+ *  - frm207007.editDspData: 日計 lấy 科目 40–59 + 240–259, 月計 chỉ 50–56, theo acc_tm; 請求額 = 請求 − 割引 + 税;
+ *    預り金 (km 85) của bệnh nhân gán cho dòng 会計 đầu tiên (getDepList) ⇒ 入金額 cộng thêm, 備考 預り金充当;
+ *    trả thiếu ⇒ 未収金発生; dòng 合計 không header: 患者番号 = số dòng, 氏名 = 人. F2 経理 → 経理入力一覧 → F10
+ *    về 日計データ (history WinForm).
  *
- * GHI: bệnh nhân 990223 + 4 dòng acc_dat hôm nay (giờ Nhật). afterAll xoá. Cần TEST_DB=1.
+ * GHI: bệnh nhân 990223 + 5 dòng acc_dat hôm nay (giờ Nhật). afterAll xoá. Cần TEST_DB=1.
  *   TEST_DB=1 npx playwright test tests/daily-ledger/daily-ledger-lists.spec.ts --workers=1
  */
 
@@ -50,15 +55,19 @@ test.describe('経理入力一覧 / 弥生会計対応テーブル (frm207006 / 
         await withDb(async (c) => {
             const others = await c.query('SELECT 1 FROM acc_dat WHERE acc_dt = $1 AND pat_no <> $2 LIMIT 1', [today.iso, PAT_NO])
             if (others.rowCount) throw new Error(`acc_dat đã có dòng của bệnh nhân khác ngày ${today.iso} — số liệu sẽ lệch`)
-            const insert = `INSERT INTO acc_dat (acc_dt, acc_cnt, trt_dt, trt_cnt, pat_no, km_cd, acc_tm,
-                                                 claim_amt, rece_amt, rece_kbn, pflg, nte)
-                            VALUES ($1::date, 1, $1::date, 1, $2, $3::int2, now() + make_interval(secs => $3::int),
-                                    $4, $5, $6::int2, $7::int2, $8)`
+            // pat_br theo bảo hiểm của bệnh nhân clone để 氏名 (join insurance) hiện ra.
+            const insert = `INSERT INTO acc_dat (acc_dt, acc_cnt, trt_dt, trt_cnt, pat_no, pat_br, km_cd, acc_tm,
+                                                 claim_amt, rece_amt, rece_kbn, pflg, nte, tax)
+                            VALUES ($1::date, 1, $1::date, 1, $2,
+                                    (SELECT min(pat_br) FROM insurance WHERE pat_no = $2), $3::int2,
+                                    now() + make_interval(secs => $3::int), $4, $5, $6::int2, $7::int2, $8, $9)`
             // 社保本人 (không vào 経理); 租税公課 1,234 tiền mặt; 預り金 500 (摘要 bị ẩn); その他入金 30,000 qua 口座１.
-            await c.query(insert, [today.iso, PAT_NO, 40, 1000, 1000, 1, 0, null])
-            await c.query(insert, [today.iso, PAT_NO, 100, 0, 1234, 1, 2, 'e2e 印紙'])
-            await c.query(insert, [today.iso, PAT_NO, 85, 0, 500, 1, 1, 'e2e 預り'])
-            await c.query(insert, [today.iso, PAT_NO, 62, 0, 30000, 2, 1, 'e2e 雑収入'])
+            // 自由診療１ 3,000 + thuế 300 trả 1,000 (未収金発生).
+            await c.query(insert, [today.iso, PAT_NO, 40, 1000, 1000, 1, 0, null, 0])
+            await c.query(insert, [today.iso, PAT_NO, 100, 0, 1234, 1, 2, 'e2e 印紙', 0])
+            await c.query(insert, [today.iso, PAT_NO, 85, 0, 500, 1, 1, 'e2e 預り', 0])
+            await c.query(insert, [today.iso, PAT_NO, 62, 0, 30000, 2, 1, 'e2e 雑収入', 0])
+            await c.query(insert, [today.iso, PAT_NO, 50, 3000, 1000, 1, 0, null, 300])
         })
     })
 
@@ -128,6 +137,82 @@ test.describe('経理入力一覧 / 弥生会計対応テーブル (frm207006 / 
 
         await page.keyboard.press('F10')
         await expect(page.getByRole('button', { name: '日　　計　　表' })).toBeVisible({ timeout: 30_000 })
+        await step()
+    })
+
+    test('TC-3 — 日計データ F2: 来患一覧 theo 精算時刻, 預り金 gán dòng đầu, dòng 合計; F2 経理 → F10 về 日計データ', async () => {
+        const who = await withDb(async (c) => {
+            const nm = (await c.query('SELECT pat_nm FROM insurance WHERE pat_no = $1 ORDER BY pat_br LIMIT 1', [PAT_NO])).rows[0].pat_nm as string
+            const due = (await c.query(
+                `SELECT ins_due_bal + own_due_bal + own_due_exc + gds_due_bal + gds_due_exc AS due
+                 FROM person_exp WHERE pat_no = $1`, [PAT_NO])).rows[0]?.due as number | undefined
+            return { nm, due: due === undefined ? '' : due.toLocaleString('en-US') }
+        })
+
+        await page.getByRole('button', { name: '日　　計　　表' }).click()
+        await expect(fkey('F2 来患一覧')).toBeVisible({ timeout: 30_000 })
+        await page.keyboard.press('F2')
+        await expect(page.getByRole('heading', { name: '来患一覧' })).toBeVisible({ timeout: 30_000 })
+
+        await expect(rows(page)).toHaveCount(2)
+        const expected = [
+            // 社保・本人: 預り金 500 gán vào đây ⇒ 入金額 1,500.
+            ['社保・本人', '1,000', '1,500', '0', '1,500', '500', '0', '預り金充当'],
+            ['自由診療１', '3,300', '1,000', '0', '1,000', '0', '2,300', '未収金発生'],
+        ]
+        for (const [i, [kmNm, claim, rece, accr, total, dep, misyu, nte]] of expected.entries()) {
+            await expect(cell(page, i, 'patNo')).toHaveText(String(PAT_NO))
+            await expect(cell(page, i, 'patNm')).toHaveText(who.nm)
+            await expect(cell(page, i, 'kmNm')).toHaveText(kmNm)
+            await expect(cell(page, i, 'claim')).toHaveText(claim)
+            await expect(cell(page, i, 'rece')).toHaveText(rece)
+            await expect(cell(page, i, 'accr')).toHaveText(accr)
+            await expect(cell(page, i, 'totalRece')).toHaveText(total)
+            await expect(cell(page, i, 'dep')).toHaveText(dep)
+            await expect(cell(page, i, 'misyu')).toHaveText(misyu)
+            await expect(cell(page, i, 'nte')).toHaveText(nte)
+            await expect(cell(page, i, 'misyuDue')).toHaveText(who.due)
+        }
+        await expect(page.getByLabel('該当人数')).toHaveText('該当人数：2人')
+        const total = (id: string): Locator => page.getByTestId(`total-${id}`)
+        await expect(total('patNo')).toHaveText('2')
+        await expect(total('patNm')).toHaveText('人')
+        await expect(total('claim')).toHaveText('4,300')
+        await expect(total('rece')).toHaveText('2,500')
+        await expect(total('totalRece')).toHaveText('2,500')
+        await expect(total('dep')).toHaveText('500')
+        await expect(total('misyu')).toHaveText('2,300')
+        await captureFixedUi(page, 'daily-ledger-visits')
+
+        await page.keyboard.press('F2')
+        await expect(page.getByRole('heading', { name: '経理入力一覧' })).toBeVisible({ timeout: 30_000 })
+        await page.keyboard.press('F10')
+        await expect(fkey('F2 来患一覧')).toBeVisible({ timeout: 30_000 })
+        await page.keyboard.press('F10')
+        await expect(page.getByRole('button', { name: '月　　計　　表' })).toBeVisible({ timeout: 30_000 })
+        await step()
+    })
+
+    test('TC-4 — 月計データ F8: 自費患者一覧 chỉ có 自費, có dòng của 990223', async () => {
+        await page.getByRole('button', { name: '月　　計　　表' }).click()
+        await expect(fkey('F8 自費一覧')).toBeVisible({ timeout: 30_000 })
+        await expect(fkey('F2 来患一覧')).toBeHidden()
+        await page.keyboard.press('F8')
+        await expect(page.getByRole('heading', { name: '自費患者一覧' })).toBeVisible({ timeout: 30_000 })
+
+        // Cả tháng có thể có 会計 của bệnh nhân khác: chỉ soi dòng của 990223 và việc mọi dòng đều là 自費.
+        const mine = rows(page).filter({ has: page.getByTestId('cell-patNo').getByText(String(PAT_NO), { exact: true }) })
+        await expect(mine).toHaveCount(1)
+        await expect(cells(mine, 'kmNm')).toHaveText('自由診療１')
+        await expect(cells(mine, 'claim')).toHaveText('3,300')
+        await expect(cells(mine, 'misyu')).toHaveText('2,300')
+        for (const name of await cells(page, 'kmNm').allTextContents()) expect(name).toMatch(/^自由診療/)
+        await captureFixedUi(page, 'daily-ledger-own-pay')
+
+        await page.keyboard.press('F10')
+        await expect(fkey('F8 自費一覧')).toBeVisible({ timeout: 30_000 })
+        await page.keyboard.press('F10')
+        await expect(page.getByRole('button', { name: '月　　計　　表' })).toBeVisible({ timeout: 30_000 })
         await step()
     })
 })
