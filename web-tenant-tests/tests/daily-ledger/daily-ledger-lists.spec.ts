@@ -199,6 +199,10 @@ test.describe('経理入力一覧 / 弥生会計対応テーブル (frm207006 / 
         await page.getByRole('button', { name: '月　　計　　表' }).click()
         await expect(fkey('F8 自費一覧')).toBeVisible({ timeout: 30_000 })
         await expect(fkey('F2 来患一覧')).toBeHidden()
+        // Nút ẩn (btnChgVisible false) thì phím cũng không chạy.
+        await page.keyboard.press('F2')
+        await expect(page.getByRole('heading', { name: '来患一覧' })).toBeHidden()
+        await expect(page.getByRole('heading', { name: '月 計 表' })).toBeVisible()
         await page.keyboard.press('F8')
         await expect(page.getByRole('heading', { name: '自費患者一覧' })).toBeVisible({ timeout: 30_000 })
 
