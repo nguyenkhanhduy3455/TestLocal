@@ -5,7 +5,7 @@ import { dbEnabled, withDb } from '../_shared/db'
 import { expect, releaseSharedPage, test } from '../_shared/session'
 import { makeStep, skipWithReason } from '../_shared/step'
 import { createTestPatient, dropTestPatient } from '../_shared/test-patient'
-import { cells, rows } from '../_shared/virtual-grid'
+import { cells, expectSortBehaviour, header, rows } from '../_shared/virtual-grid'
 
 /**
  * 経理入力一覧 (NIKEI frm207006, 日計データ F6) + 弥生会計対応テーブル (frm207009, 日計表 F7)
@@ -153,6 +153,8 @@ test.describe('経理入力一覧 / 弥生会計対応テーブル (frm207006 / 
 
         await page.getByRole('button', { name: '日　　計　　表' }).click()
         await expect(fkey('F2 来患一覧')).toBeVisible({ timeout: 30_000 })
+        // frm207002 tắt sort mọi cột (NotSortable).
+        await expect(page.locator('[aria-sort]')).toHaveCount(0)
         await page.keyboard.press('F2')
         await expect(page.getByRole('heading', { name: '来患一覧' })).toBeVisible({ timeout: 30_000 })
 
@@ -185,6 +187,11 @@ test.describe('経理入力一覧 / 弥生会計対応テーブル (frm207006 / 
         await expect(total('dep')).toHaveText('500')
         await expect(total('misyu')).toHaveText('2,300')
         await captureFixedUi(page, 'daily-ledger-visits')
+
+        // frm207007 không tắt sort: click 請求額 ⇒ tăng dần, lần nữa ⇒ giảm dần.
+        await expectSortBehaviour(page, '来患一覧', '請求額', 'claim', true)
+        await header(page, '請求額').click()
+        await expect(cell(page, 0, 'claim')).toHaveText('3,300')
 
         await page.keyboard.press('F2')
         await expect(page.getByRole('heading', { name: '経理入力一覧' })).toBeVisible({ timeout: 30_000 })

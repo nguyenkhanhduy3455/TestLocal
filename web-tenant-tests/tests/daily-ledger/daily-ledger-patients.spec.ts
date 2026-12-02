@@ -5,7 +5,7 @@ import { dbEnabled, withDb } from '../_shared/db'
 import { expect, releaseSharedPage, test } from '../_shared/session'
 import { makeStep, skipWithReason } from '../_shared/step'
 import { createTestPatient, dropTestPatient } from '../_shared/test-patient'
-import { cells, rows } from '../_shared/virtual-grid'
+import { cells, expectNoSortGlyph, expectSortBehaviour, rows } from '../_shared/virtual-grid'
 
 /**
  * 自費患者一覧 / 物品患者一覧 / 預り金患者一覧 / 未収金患者一覧 (NIKEI frm207004, 日計表 F3–F6).
@@ -118,9 +118,12 @@ test.describe('患者一覧 (frm207004)', () => {
         await expect(total('patNm')).toHaveText('人')
         await captureFixedUi(page, 'daily-ledger-own-patients')
 
+        // GradientDataGridView: cột text box sort khi click header (Int32 ⇒ số); bind DataTable mới ⇒ mất sort.
+        await expectSortBehaviour(page, '自費一覧', '請求金額', 'dClaim', true)
         await page.keyboard.press('F3')
         await expect(fkey('F3 ﾃﾞｰﾀ別')).toBeVisible({ timeout: 30_000 })
         await expect(cells(mine(), 'cnt')).toHaveText('1日')
+        await expectNoSortGlyph(page, '自費一覧 患者別')
         await expect(cells(mine(), 'accDt')).toHaveText('')
 
         await page.keyboard.press('F10')
