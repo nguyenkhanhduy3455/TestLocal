@@ -1,8 +1,17 @@
 import { type Locator, type Page } from '@playwright/test'
 
+import {
+    AGENT_AVAILABLE,
+    AGENT_SKIP_REASON,
+    type AgentPrintStub,
+    fetchDatasource,
+    type RenderRequestBody,
+    routeAgentPrint,
+} from '../_shared/agent-print'
 import { captureFixedUi } from '../_shared/capture'
 import { dbEnabled, withDb } from '../_shared/db'
 import { MSG } from '../_shared/msgtbl'
+import { foldForCompare, readPdf } from '../_shared/pdf-content'
 import { expect, releaseSharedPage, test } from '../_shared/session'
 import { makeStep, skipWithReason } from '../_shared/step'
 import { createTestPatient, dropTestPatient } from '../_shared/test-patient'
@@ -18,6 +27,11 @@ import { cells, rows } from '../_shared/virtual-grid'
  *    自費 (km 50) 請求額 gồm thuế, 未収金 = 請求 − 入金; dòng 合計 bỏ 3 dòng 消費税.
  *  - frm207002.preInit: 日計表 ẩn F7 / F8; 月計表 ẩn F2–F4; lblTerm 日計 = 和暦 đầy đủ, 月計 = năm tháng.
  *  - F10 của 日計データ ⇒ 日計表 như cũ (vẫn mở khoá).
+ *  - frm207002.btnF5_Click → CommonNikei.nikeiPrintProc: 日計表 hỏi Q00027, はい ⇒ 入力一覧 (rpt20700801) +
+ *    窓口明細 (rpt20700701); 月計表 hỏi Q00019 ⇒ 窓口明細 + 収支明細 (rpt20700601), tiêu đề （月計表）.
+ *
+ * IN (TC-3b, TC-4b): agent thật render preview từng trang — /v1/print bị route chặn; tải PDF soi số tiền + tên.
+ * Cần TEST_AGENT=1 (agent qua tunnel).
  *
  * GHI: bệnh nhân 990221 + 3 dòng acc_dat hôm nay (giờ Nhật); mst_iin_1.pass_flg/pass đổi tạm. afterAll xoá bệnh nhân
  * (kèm acc_dat, _deleted) và trả mst_iin_1 về như cũ. Cần TEST_DB=1. Login: authedPage.
@@ -47,6 +61,8 @@ test.describe('日計表 (frm207001 / frm207002)', () => {
     const reiwa = String(today.y - 2018).padStart(2, '0')
     const mm = String(today.m).padStart(2, '0')
     let savedIin: { pass_flg: number | null; pass: string | null } | null = null
+    let agent: AgentPrintStub | null = null
+    let patNm = ''
 
     const alert = (): Locator => page.getByRole('alertdialog').first()
     const closeAlert = async () => {
@@ -61,23 +77,29 @@ test.describe('日計表 (frm207001 / frm207002)', () => {
     test.beforeAll(async ({ authedPage }) => {
         page = authedPage
         step = makeStep(page)
+        agent = await routeAgentPrint(page, AGENT_AVAILABLE ? 'real' : 'preview')
         await createTestPatient(today.iso, { patNo: PAT_NO })
         await withDb(async (c) => {
             const others = await c.query('SELECT 1 FROM acc_dat WHERE acc_dt = $1 AND pat_no <> $2 LIMIT 1', [today.iso, PAT_NO])
             if (others.rowCount) throw new Error(`acc_dat đã có dòng của bệnh nhân khác ngày ${today.iso} — số liệu sẽ lệch`)
             savedIin = (await c.query('SELECT pass_flg, pass FROM mst_iin_1 WHERE key_id = 1')).rows[0] ?? null
             await c.query('UPDATE mst_iin_1 SET pass_flg = 1, pass = $1 WHERE key_id = 1', [PASSWORD])
-            const insert = `INSERT INTO acc_dat (acc_dt, acc_cnt, trt_dt, trt_cnt, pat_no, km_cd, acc_tm,
+            // pat_br: 日計 joins the patient name by pat_no + pat_br, as WinForm does.
+            const insert = `INSERT INTO acc_dat (acc_dt, acc_cnt, trt_dt, trt_cnt, pat_no, pat_br, km_cd, acc_tm,
                                                  score, claim_amt, tax, rece_amt, rece_tax)
-                            VALUES ($1::date, 1, $1::date, 1, $2, $3::int2, now() + make_interval(secs => $3::int), $4, $5, $6, $7, $8)`
+                            VALUES ($1::date, 1, $1::date, 1, $2, (SELECT min(pat_br) FROM insurance WHERE pat_no = $2),
+                                    $3::int2, now() + make_interval(secs => $3::int), $4, $5, $6, $7, $8)`
             // 社保本人 trả đủ 1,200; 預り金 500; 自費 3,000 + thuế 300, trả 1,000 + thuế 100.
             await c.query(insert, [today.iso, PAT_NO, 40, 120, 1200, 0, 1200, 0])
             await c.query(insert, [today.iso, PAT_NO, 85, 0, 0, 0, 500, 0])
             await c.query(insert, [today.iso, PAT_NO, 50, 0, 3000, 300, 1000, 100])
+            patNm = (await c.query('SELECT pat_nm FROM insurance WHERE pat_no = $1 ORDER BY pat_br LIMIT 1', [PAT_NO]))
+                .rows[0]?.pat_nm ?? ''
         })
     })
 
     test.afterAll(async () => {
+        await agent?.dispose().catch(() => {})
         await releaseSharedPage(page)
         await withDb(async (c) => {
             await c.query('DELETE FROM acc_dat WHERE pat_no = $1', [PAT_NO])
@@ -154,6 +176,52 @@ test.describe('日計表 (frm207001 / frm207002)', () => {
         await step()
     })
 
+    /** Preview lần lượt từng trang của job: chờ, tải PDF, trả text rồi đóng (F10) để trang sau mở. */
+    const takePreviews = async (count: number): Promise<string[]> => {
+        const texts: string[] = []
+        for (let i = 1; i <= count; i++) {
+            const preview = page.getByRole('dialog').filter({ hasText: '日計表プレビュー' }).last()
+            await expect(preview, `trang ${i}: agent không trả preview`).toBeVisible({ timeout: 90_000 })
+            const src = await preview.locator('iframe').getAttribute('src')
+            expect(src, `trang ${i}: iframe không có src`).toMatch(/\/tmp\/[0-9a-fA-F-]{36}\.pdf\?ticket=/)
+            const res = await page.request.get(src!.split('#')[0]!)
+            expect(res.ok(), `trang ${i}: tải PDF lỗi ${res.status()}`).toBe(true)
+            const body = await res.body()
+            await test.info().attach(`page-${i}.pdf`, { body, contentType: 'application/pdf' })
+            const pdf = await readPdf(body)
+            console.log(`PDF trang ${i}:`, pdf.text.replace(/\s+/g, ' ').slice(0, 300))
+            texts.push(pdf.text)
+            if (i === 1) await captureFixedUi(page, 'daily-ledger-print-preview')
+            await preview.getByRole('button', { name: 'F10 戻る' }).click()
+            await expect(preview).toBeHidden({ timeout: 10_000 })
+        }
+        return texts
+    }
+
+    const reportIds = async (): Promise<string[]> => {
+        const ds = await fetchDatasource(page, await agent!.waitForStart())
+        const all = [ds.data.renderRequest, ...(ds.data.additionalRenderRequests ?? [])] as RenderRequestBody[]
+        return all.map((r) => r.reportId)
+    }
+
+    test('TC-3b — 日計表 F5 「はい」: 入力一覧 + 窓口明細, PDF có tên + số tiền', async () => {
+        test.skip(!AGENT_AVAILABLE, AGENT_SKIP_REASON)
+        agent!.reset()
+        await page.keyboard.press('F5')
+        await expect(alert()).toContainText('入力一覧')
+        await alert().getByRole('button', { name: 'はい' }).click()
+        const ids = await reportIds()
+        expect(ids).toEqual(['rpt20700801', 'rpt20700701'])
+        const [inputList, deskBill] = await takePreviews(2)
+        const list = foldForCompare(inputList!)
+        if (patNm) expect(list, '入力一覧: thiếu tên bệnh nhân').toContain(foldForCompare(patNm).slice(0, 4))
+        // 社保 1,200 + 預り金 500; 自費 1,000 + thuế 100.
+        expect(inputList, '入力一覧: thiếu 金額 社保').toMatch(/1,?700/)
+        expect(inputList, '入力一覧: thiếu 金額 自費').toMatch(/1,?100/)
+        expect(deskBill, '窓口明細: thiếu 請求額 合計').toMatch(/4,?500/)
+        await step()
+    })
+
     test('TC-4 — F10 về 日計表 vẫn mở khoá; 月計表 ẩn F2–F4, nhãn năm tháng', async () => {
         await page.keyboard.press('F10')
         await expect(page.getByRole('heading', { name: '日 計 表' })).toBeVisible()
@@ -167,6 +235,23 @@ test.describe('日計表 (frm207001 / frm207002)', () => {
         await expect(fkey('F4 入力一覧')).toBeHidden()
         await expect(fkey('F7 月計データ')).toBeVisible()
         await step()
+    })
+
+    test('TC-4b — 月計表 F5 Q00019: 窓口明細 + 収支明細, tiêu đề （月計表）', async () => {
+        test.skip(!AGENT_AVAILABLE, AGENT_SKIP_REASON)
+        agent!.reset()
+        await page.keyboard.press('F5')
+        await expect(alert()).toContainText('印刷してよろしいですか？')
+        await alert().getByRole('button', { name: 'OK' }).click()
+        expect(await reportIds()).toEqual(['rpt20700701', 'rpt20700601'])
+        const [deskBill, balance] = await takePreviews(2)
+        // Tháng có cả 会計 ngày khác của tenant ⇒ chỉ soi tiêu đề.
+        expect(deskBill, '窓口明細: thiếu tiêu đề').toContain('月計表')
+        expect(balance, '収支明細: thiếu tiêu đề').toContain('月計表')
+        await step()
+    })
+
+    test('TC-4c — F10 về 日計表', async () => {
         await page.keyboard.press('F10')
         await expect(page.getByRole('heading', { name: '日 計 表' })).toBeVisible()
     })
