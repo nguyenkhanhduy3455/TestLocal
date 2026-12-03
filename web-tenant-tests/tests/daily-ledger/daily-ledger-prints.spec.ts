@@ -194,6 +194,8 @@ test.describe('日計表 — 入力一覧 / 残高照会 / 来患一覧 / 月計
         test.skip(!AGENT_AVAILABLE, AGENT_SKIP_REASON)
         await page.goto(`/daily-ledger/monthly?date=${DAY}`, { waitUntil: 'domcontentloaded' })
         await expect(page.getByRole('heading', { name: '月計データ' })).toBeVisible({ timeout: 30_000 })
+        // F1 stays disabled until the month is loaded (the WinForm loads it before the screen shows).
+        await expect(page.getByRole('main').getByText('29日', { exact: true })).toBeVisible({ timeout: 30_000 })
         agent!.reset()
         await page.keyboard.press('F1')
         await okQ00019()
