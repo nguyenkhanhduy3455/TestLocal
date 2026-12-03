@@ -1,3 +1,5 @@
+import { execSync } from 'node:child_process'
+
 import { type APIResponse, type Page } from '@playwright/test'
 
 import { dbEnabled, deleteTestPatient, seedTestPatient, withDb } from '../_shared/db'
@@ -10,6 +12,9 @@ import { skipWithReason } from '../_shared/step'
  *
  * Bản sửa ec1ef028d (2026-12-03): 予約登録 F9 xếp hàng trên advisory lock của tenant + gửi lại `updatedAt` của 予約 đã
  * mở (lệch ⇒ E00100); 治療予定登録 F9 gửi lại `expected` = master lúc mở dialog (lệch ⇒ E00100).
+ * Bản sửa 01cacae39 + 820ee24f6: 窓口精算 次回予約 (RegisterAppointmentHandler) lấy cùng lock và chạy READ COMMITTED
+ * (snapshot Serializable chốt TRƯỚC lúc chờ lock ⇒ vẫn đặt trùng, TC-7); 治療予定 bị từ chối thì xoá cache (TC-8);
+ * イベント情報 gửi lại `expected` (TC-9).
  * TC-3 (F8 xoá theo khung trên form) là WINFORM-BUG port nguyên, GIỮ theo quyết định 2026-12-03 ⇒ `test.fail`.
  *
  * Gọi thẳng API bằng header auth bóc từ request của app (accessToken chỉ ở RAM), như
@@ -21,7 +26,8 @@ import { skipWithReason } from '../_shared/step'
  * hoặc advisory) trong pg_stat_activity thì nhả lock.
  *
  * GHI: bệnh nhân 990241 / 990242, 予約 Chair 1 ở một ngày mở cửa 14 tháng sau (ngày không có 予約 nào); master
- * chiryo được khôi phục qua API (để invalidate cache Redis) + dọn chiryo_deleted / yoyaku_deleted phát sinh.
+ * chiryo được khôi phục qua API (để invalidate cache Redis) + dọn chiryo_deleted / yoyaku_deleted phát sinh; event_inf
+ * của ngày test (+ _deleted) xoá cứng; TC-8 ghi cache Redis qua `docker exec ochacom_cache redis-cli`.
  *   TEST_DB=1 npx playwright test tests/appointments/appointment-concurrency.spec.ts --retries=0
  */
 
@@ -35,6 +41,13 @@ const NM_A = 'E2E　並行Ａ'
 const NM_B = 'E2E　並行Ｂ'
 const MONTHS_AHEAD = 14
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const
+const REDIS = `docker exec -i ${process.env.TEST_REDIS_CONTAINER ?? 'ochacom_cache'} redis-cli -a ${
+    process.env.TEST_REDIS_PASSWORD ?? 'ochacom_redis_pass'
+} --no-auth-warning`
+const redis = (args: string, input?: string) =>
+    execSync(`${REDIS} ${args}`, { input, stdio: ['pipe', 'pipe', 'pipe'] }).toString().trim()
+/** Khoá cache Redis của master 治療予定 (GetChiryoHandler): tenant:{id}:cache:chiryo. */
+const chiryoCacheKey = () => redis(`--scan --pattern 'tenant:*:cache:chiryo'`).split('\n').filter(Boolean)
 
 type Outcome = { code: string | null; param: string | null }
 type Key = { stDt: string; edDt: string; chair: number }
@@ -109,6 +122,34 @@ test.describe('予約 — xung đột khi nhiều người thao tác cùng lúc'
         expect(out.code, `${what} phải lưu được`).toBeNull()
     }
     const remove = (k: Key) => page.request.post('/api/tenant/appointment/schedule/delete', { headers, data: k })
+    /** 窓口精算 次回予約 (RegisterAppointmentHandler, POST /tenant/appointment): đường ghi yoyaku thứ hai. */
+    const nextAppointment = (at: Key, patNo: number, patNm: string) =>
+        page.request.post('/api/tenant/appointment', {
+            headers,
+            data: {
+                stDt: at.stDt,
+                edDt: at.edDt,
+                chair: at.chair,
+                patNo,
+                patNm,
+                userNo: 0,
+                userCl: 0,
+                tplan: '',
+                color: 1,
+                resKbn: 0,
+                resSts: 10,
+                original: null,
+            },
+        })
+    type EventInfo = { kyusin: boolean; bikou: string; drYotei: string }
+    const getEvent = async () =>
+        unwrap<EventInfo>(await page.request.get(`/api/tenant/appointment/event?date=${day}`, { headers }), 'GET イベント情報')
+    const putEvent = (info: EventInfo, expected: EventInfo) =>
+        page.request.put('/api/tenant/appointment/event', { headers, data: { date: day, ...info, expected } })
+    const getChiryo = async () =>
+        unwrap<Tplan[]>(await page.request.get('/api/tenant/master/chiryo', { headers }), 'GET 治療予定').then((l) =>
+            l.map((x) => ({ tplan: x.tplan, color: x.color })),
+        )
     const putTplans = (entries: Tplan[], expected: Tplan[]) =>
         page.request.put('/api/tenant/appointment/tplans', { headers, data: { entries, expected } })
 
@@ -213,6 +254,8 @@ test.describe('予約 — xung đột khi nhiều người thao tác cùng lúc'
                     [date],
                 )
                 if (busy.rowCount) continue
+                // TC-9 ghi イベント情報 của ngày này rồi xoá cứng: chỉ chọn ngày chưa có dòng event_inf nào.
+                if ((await c.query('SELECT 1 FROM event_inf WHERE event_dt = $1', [date])).rowCount) continue
                 day = date
                 s = start
             }
@@ -236,6 +279,17 @@ test.describe('予約 — xung đột khi nhiều người thao tác cùng lúc'
         }
         await withDb((c) => c.query('DELETE FROM chiryo_deleted WHERE deleted_at >= $1', [startedAt])).catch(() => {})
         if (day) await clearDay().catch(() => {})
+        if (day) {
+            await withDb(async (c) => {
+                for (const t of ['event_inf', 'event_inf_deleted'])
+                    await c.query(`DELETE FROM ${t} WHERE event_dt = $1`, [day])
+            }).catch(() => {})
+        }
+        try {
+            for (const k of chiryoCacheKey()) redis(`DEL ${k}`)
+        } catch {
+            // Redis không chạy ⇒ không có cache cũ để xoá.
+        }
         await releaseSharedPage(page)
         await deleteTestPatient(PAT_A).catch(() => {})
         await deleteTestPatient(PAT_B).catch(() => {})
@@ -385,5 +439,78 @@ test.describe('予約 — xung đột khi nhiều người thao tác cùng lúc'
         console.log('TC-6 rows', saved)
         // Ghi nhận hành vi port từ WinForm: liên kết OQS bị xoá.
         expect(saved[0]?.oqs_req_dt).toBeNull()
+    })
+
+    test('TC-7 — 予約登録 và 窓口精算 次回予約 cùng lúc đặt chồng giờ trên cùng Chair: chỉ 1 người được lưu', async () => {
+        await clearDay()
+        const { results, seen } = await raceOn('yoyaku', 2, () =>
+            Promise.all([
+                save({ original: null, at: key(s, s + 30), patNo: PAT_A, patNm: NM_A }),
+                nextAppointment(key(s + 15, s + 45), PAT_B, NM_B),
+            ]),
+        )
+        const saved = await rows()
+        console.log(
+            'TC-7 予約登録',
+            await results[0].text(),
+            '次回予約',
+            results[1].status(),
+            (await results[1].text()).slice(0, 200),
+            'kẹt lock:',
+            seen,
+            'rows:',
+            saved,
+        )
+        expect(saved, 'double booking giữa 予約登録 và 次回予約').toHaveLength(1)
+
+        // Đối chứng: 次回予約 một mình vào khung trống vẫn lưu được (nhánh thành công sau khi đổi isolation).
+        const alone = await unwrap<{ success: boolean; assignedChair: number }>(
+            await nextAppointment(key(s + 60, s + 90), PAT_B, NM_B),
+            '次回予約 một mình',
+        )
+        expect(alone).toMatchObject({ success: true, assignedChair: 1 })
+        expect((await rows()).filter((r) => r.pat_no === PAT_B && r.st === hhmm(s + 60))).toHaveLength(1)
+    })
+
+    test('TC-8 — cache 治療予定 bị cũ: F9 bị từ chối thì mở lại dialog phải thấy master mới và lưu được', async () => {
+        const base = await tplanMaster()
+        await getChiryo() // nạp cache bằng `base`
+        const [cacheKey] = chiryoCacheKey()
+        expect(cacheKey, 'không thấy khoá cache chiryo trong Redis').toBeTruthy()
+        const staleRaw = redis(`GET ${cacheKey}`)
+        // B thêm dòng rồi lưu (cache bị xoá) ...
+        const byB = await outcome(await putTplans([...base, { tplan: 'E2E並行C', color: 2 }], base), 'B lưu')
+        expect(byB.code).toBeNull()
+        // ... rồi một request đọc DB trước commit ghi bản cũ vào cache sau lúc xoá (race cache-aside): giả lập bằng cách
+        // ghi lại đúng giá trị cũ.
+        redis(`-x SET ${cacheKey}`, staleRaw)
+        redis(`EXPIRE ${cacheKey} 3600`)
+        // A mở dialog: thấy bản cũ, F9 ⇒ bị từ chối (đúng, vì DB đã có dòng của B).
+        const seenByA = await getChiryo()
+        expect(seenByA).toEqual(base)
+        const first = await outcome(await putTplans([...seenByA, { tplan: 'E2E並行D', color: 3 }], seenByA), 'A lưu')
+        expect(first.code).toBe('E00100')
+        // A làm theo thông báo: mở lại dialog ⇒ phải thấy master hiện tại, không phải bản cũ còn 1 giờ trong cache.
+        const reopened = await getChiryo()
+        console.log('TC-8 mở lại thấy', reopened)
+        expect(reopened.map((x) => x.tplan), 'mở lại vẫn thấy bản cũ trong cache ⇒ F9 bị chặn tới khi cache hết hạn').toContain(
+            'E2E並行C',
+        )
+        const second = await outcome(await putTplans([...reopened, { tplan: 'E2E並行D', color: 3 }], reopened), 'A lưu lại')
+        expect(second.code).toBeNull()
+    })
+
+    test('TC-9 — イベント情報: lưu bằng dữ liệu cũ không được âm thầm đè 備考 người khác vừa lưu', async () => {
+        const blank = await getEvent() // A và B cùng mở イベント情報 của ngày
+        expect(blank).toMatchObject({ kyusin: false, bikou: '', drYotei: '' })
+        const seen = { kyusin: blank.kyusin, bikou: blank.bikou, drYotei: blank.drYotei }
+        const byB = await putEvent({ kyusin: false, bikou: 'B備考', drYotei: '' }, seen)
+        expect(byB.status(), await byB.text()).toBe(200)
+        const byA = await putEvent({ kyusin: false, bikou: 'A備考', drYotei: '' }, seen)
+        const bodyA = await byA.text()
+        const now = await getEvent()
+        console.log('TC-9 A', byA.status(), bodyA.slice(0, 200), 'hiện tại', now)
+        expect(now.bikou, '備考 của B bị A đè mất').toBe('B備考')
+        expect((JSON.parse(bodyA).data as Partial<Outcome>).code).toBe('E00100')
     })
 })
